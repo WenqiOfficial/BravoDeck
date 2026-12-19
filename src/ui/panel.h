@@ -60,6 +60,13 @@ struct Control {
     bool operator==(const Control& other) const { return action == other.action && value == other.value; }
 };
 
+struct DialBitmap {
+    int width{}, height{};
+    float position{};
+    bool lit{}, highlighted{};
+    std::vector<DWORD> pixels;
+};
+
 struct Panel {
     HWND window{};
     UINT dpi{96};
@@ -82,6 +89,7 @@ struct Panel {
     float meter[2]{}, peak[2]{};
     ULONGLONG hold[2]{};
     float knob{};
+    DialBitmap dialBitmap;
     ULONGLONG animStart{}, pageStart{};
 
     void scan(const wstring& device = {});

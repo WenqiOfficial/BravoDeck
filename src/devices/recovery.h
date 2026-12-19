@@ -5,6 +5,7 @@ struct Device {
     wstring id, name, version;
     ULONG problem{};
     bool started{};
+    bool isSk02() const;
 };
 std::vector<Device> devices();
 int recover(const wstring& id, bool cycle);
