@@ -233,7 +233,7 @@ class Face {
             circle(x + int(cos(angle) * i), y + int(sin(angle) * i), 2, orange);
         auto amount = std::to_wstring(int(p.audio.gain * 100 + .5f));
         text(x - 32, y - 25, 64, 34, p.audio.adjustable() ? amount : L"—", 28, paper, DT_CENTER, 600, 1);
-        text(x - 28, y + 6, 56, 20, L"VOL", 12, sub, DT_CENTER, 600, 1);
+        text(x - 28, y + 2, 56, 18, L"系统音量", 12, sub, DT_CENTER);
         key(Action::mute, 412, 215, 67, 30, p.audio.muted ? L"已静音" : L"静音", 0, p.audio.muted,
             p.audio.adjustable(), 0, 13);
         key(Action::levels, 487, 215, 68, 30, L"声道", 0, false, p.audio.channels >= 2, 0, 13);
@@ -331,7 +331,7 @@ class Face {
             return;
         }
         if (p.page == Page::levels) {
-            section(24, 78, 528, L"声道音量", p.selected.name);
+            section(24, 78, 528, L"系统声道音量", p.selected.name);
             for (int i = 0; i < 2; ++i) {
                 int y = 155 + 95 * i;
                 auto val = p.audio.levels[i];
@@ -398,13 +398,17 @@ class Face {
                 key(Action::exit, 20, 499, 101, 29, L"退出程序", 0, false, !p.process, 0, 13);
             else if (main)
                 key(Action::sound, 20, 499, 101, 29, L"系统声音", 0, false, true, 0, 13);
-            if (main) {
-                const auto info =
-                    p.audio.active() ? L"USB   /   " + std::to_wstring(p.audio.format.channels) +
-                                           L" CH   ·   " + (p.asio.installed ? L"BRAVO-HD" : L"Windows Audio")
-                                     : L"未检测到活动设备";
-                text(133, 498, 306, 32, info, 13, sub, DT_CENTER, p.audio.active() ? 600 : 500,
-                     p.audio.active() ? 1 : 0);
+            if (main && p.audio.active()) {
+                const bool sk02Output = !p.input && p.selected.isSk02();
+                const auto info = L"USB / " + std::to_wstring(p.audio.format.channels) + L" CH · " +
+                                  (p.asio.installed ? L"BRAVO-HD" : L"Windows Audio");
+                text(125, 498, sk02Output ? 189 : 322, 32, info, 13, sub, DT_CENTER, 600, 1);
+                if (sk02Output) {
+                    rect(318, 507, 1, 14, rim);
+                    text(321, 498, 126, 32, L"机身音量同步不可用", 12, sub, DT_CENTER);
+                }
+            } else if (main) {
+                text(133, 498, 306, 32, L"未检测到活动设备", 13, sub, DT_CENTER);
             }
         } else {
             auto message = p.message;

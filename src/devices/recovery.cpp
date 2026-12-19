@@ -20,11 +20,15 @@ wstring property(DEVINST node, const DEVPROPKEY& key) {
     return value;
 }
 
+bool matchesSk02Interface(const wstring& id) {
+    constexpr wchar_t prefix[] = L"USB\\VID_262A&PID_0001&MI_01\\";
+    return _wcsnicmp(id.c_str(), prefix, ARRAYSIZE(prefix) - 1) == 0;
+}
+
 bool isAudio(DEVINST node, const wstring& id) {
     auto service = property(node, DEVPKEY_Device_Service);
     return _wcsicmp(service.c_str(), L"BvoHdUAC") == 0 || _wcsicmp(service.c_str(), L"BvoFSUac") == 0 ||
-           (_wcsicmp(service.c_str(), L"usbaudio2") == 0 &&
-            _wcsnicmp(id.c_str(), L"USB\\VID_262A&PID_0001&MI_01\\", 28) == 0);
+           (_wcsicmp(service.c_str(), L"usbaudio2") == 0 && matchesSk02Interface(id));
 }
 
 wstring nodeId(DEVINST node) {
@@ -118,6 +122,11 @@ bool unhealthy(const wstring& id) {
     return false;
 }
 } // namespace
+
+bool Device::isSk02() const {
+    return matchesSk02Interface(id) &&
+           (_wcsicmp(name.c_str(), L"Fosi Audio SK02") == 0 || _wcsicmp(name.c_str(), L"SK02") == 0);
+}
 
 std::vector<Device> devices() {
     constexpr ULONG flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
