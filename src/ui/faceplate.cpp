@@ -13,11 +13,91 @@ constexpr Color face = RGB(43, 46, 50), ink = RGB(14, 16, 18), rim = RGB(71, 75,
 constexpr Color paper = RGB(238, 236, 228), sub = RGB(174, 180, 184), dim = RGB(116, 123, 127);
 constexpr Color glass = RGB(17, 21, 21);
 constexpr double rad = 3.14159265358979 / 180.0;
+constexpr int dialSide = 144;
 
 Color blend(Color a, Color b, double t) {
     auto mix = [t](int x, int y) { return int(x + (y - x) * t); };
     return RGB(mix(GetRValue(a), GetRValue(b)), mix(GetGValue(a), GetGValue(b)),
                mix(GetBValue(a), GetBValue(b)));
+}
+
+constexpr DWORD dibColor(Color color) {
+    return RGB(GetBValue(color), GetGValue(color), GetRValue(color));
+}
+
+void renderDial(DialBitmap& dial) {
+    const double scale = double(std::min(dial.width, dial.height)) / dialSide;
+    const double cx = dial.width * .5, cy = dial.height * .5;
+    const Color outline = dial.highlighted ? orange : RGB(15, 16, 18);
+    dial.pixels.resize(size_t(dial.width) * dial.height);
+
+    // Keep the coverage transition one physical pixel wide at every DPI.
+    auto coverage = [scale](double inside) { return std::clamp(.5 + inside * scale, 0., 1.); };
+    for (int row = 0; row < dial.height; ++row) {
+        const double y = (row + .5 - cy) / scale;
+        const double shade = std::clamp((y + 44.) / 88., 0., 1.);
+        const Color surface = blend(RGB(92, 96, 99), RGB(43, 46, 49), shade);
+        auto pixels = dial.pixels.data() + row * dial.width;
+        for (int col = 0; col < dial.width; ++col) {
+            double x = (col + .5 - cx) / scale;
+            double distanceSquared = x * x + y * y;
+            if (distanceSquared <= 44. * 44.) {
+                pixels[col] = dibColor(surface);
+                continue;
+            }
+            if (distanceSquared >= 61. * 61.) {
+                pixels[col] = dibColor(face);
+                continue;
+            }
+
+            double radius = std::sqrt(distanceSquared);
+            Color color;
+            if (radius > 56.) {
+                double shadow = std::sqrt(x * x + (y - 3.) * (y - 3.));
+                color = blend(face, ink, coverage(57.5 - shadow));
+                color = blend(color, outline, coverage(56.5 - radius));
+            } else if (radius > 46.) {
+                double bevel = std::clamp((54.5 - radius) / 7., 0., 1.);
+                Color metal = blend(RGB(57, 60, 63), RGB(145, 148, 149), bevel);
+                color = blend(outline, metal, coverage(54.5 - radius));
+                color = blend(color, RGB(24, 27, 30), coverage(46.5 - radius));
+            } else {
+                color = blend(RGB(24, 27, 30), surface, coverage(44.5 - radius));
+            }
+            pixels[col] = dibColor(color);
+        }
+    }
+
+    // Rasterize each rounded mark only within its bounding box.
+    auto mark = [&](double position, double start, double end, double thickness, Color color) {
+        double angle = (-225. + 270. * position) * rad;
+        double dx = std::cos(angle), dy = std::sin(angle);
+        double radius = thickness * .5;
+        double reach = ((end - start) * .5 + radius) * scale + 1.;
+        double middle = (start + end) * .5 * scale;
+        int left = std::max(0, int(cx + middle * dx - reach));
+        int top = std::max(0, int(cy + middle * dy - reach));
+        int right = std::min(dial.width, int(cx + middle * dx + reach));
+        int bottom = std::min(dial.height, int(cy + middle * dy + reach));
+        for (int row = top; row < bottom; ++row) {
+            for (int col = left; col < right; ++col) {
+                double x = (col + .5 - cx) / scale;
+                double y = (row + .5 - cy) / scale;
+                double along = std::clamp(x * dx + y * dy, start, end);
+                x -= along * dx;
+                y -= along * dy;
+                double alpha = coverage(radius - std::sqrt(x * x + y * y));
+                auto& pixel = dial.pixels[row * dial.width + col];
+                pixel = blend(pixel, dibColor(color), alpha);
+            }
+        }
+    };
+    for (int i = 0; i <= 40; ++i) {
+        bool major = i % 5 == 0;
+        mark(i / 40., 61.5, major ? 68.5 : 65., major ? 1.7 : 1.2,
+             dial.lit && i <= dial.position * 40 ? orange : dim);
+    }
+    mark(dial.position, 32., 41., 4.4, orange);
 }
 
 wstring khz(int rate) {
@@ -211,26 +291,31 @@ class Face {
     void dial() {
         int id = control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
         constexpr int x = 482, y = 141;
-        for (int i = 0; i <= 40; ++i) {
-            double a = (-225 + 270 * i / 40.) * rad;
-            int len = i % 5 == 0 ? 8 : 4;
-            auto lineColor = i <= p.knob * 40 && p.audio.adjustable() && !p.audio.muted ? orange : dim;
-            stroke(x + int(61 * cos(a)), y + int(61 * sin(a)), x + int((61 + len) * cos(a)),
-                   y + int((61 + len) * sin(a)), lineColor);
+        int left = x - dialSide / 2, top = y + yOffset - dialSide / 2;
+        POINT bounds[]{{left, top}, {left + dialSide, top + dialSide}};
+        if (LPtoDP(dc, bounds, 2)) {
+            int w = bounds[1].x - bounds[0].x, h = bounds[1].y - bounds[0].y;
+            bool lit = p.audio.adjustable() && !p.audio.muted;
+            bool highlighted = p.focus == id || p.hover == id;
+            auto& bitmap = p.dialBitmap;
+            if (w != bitmap.width || h != bitmap.height || p.knob != bitmap.position ||
+                lit != bitmap.lit || highlighted != bitmap.highlighted) {
+                bitmap.width = w;
+                bitmap.height = h;
+                bitmap.position = p.knob;
+                bitmap.lit = lit;
+                bitmap.highlighted = highlighted;
+                renderDial(bitmap);
+            }
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = w;
+            info.bmiHeader.biHeight = -h;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            StretchDIBits(dc, left, top, dialSide, dialSide, 0, 0, w, h, bitmap.pixels.data(), &info,
+                          DIB_RGB_COLORS, SRCCOPY);
         }
-        circle(x, y + 3, 57, ink);
-        circle(x, y, 56, p.focus == id || p.hover == id ? orange : RGB(15, 16, 18));
-        for (int r = 54; r >= 47; --r)
-            circle(x, y, r, blend(RGB(57, 60, 63), RGB(145, 148, 149), (54 - r) / 7.));
-        circle(x, y, 46, RGB(24, 27, 30));
-        for (int row = -44; row <= 44; ++row) {
-            int dx = int(sqrt(44 * 44. - row * row));
-            Color c = blend(RGB(92, 96, 99), RGB(43, 46, 49), (row + 44) / 88.);
-            stroke(x - dx, y + row, x + dx + 1, y + row, c);
-        }
-        const double angle = (-225 + 270 * p.knob) * rad;
-        for (int i = 30; i <= 42; ++i)
-            circle(x + int(cos(angle) * i), y + int(sin(angle) * i), 2, orange);
         auto amount = std::to_wstring(int(p.audio.gain * 100 + .5f));
         text(x - 32, y - 25, 64, 34, p.audio.adjustable() ? amount : L"—", 28, paper, DT_CENTER, 600, 1);
         text(x - 28, y + 2, 56, 18, L"系统音量", 12, sub, DT_CENTER);
