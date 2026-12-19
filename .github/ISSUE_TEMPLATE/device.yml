@@ -1,0 +1,23 @@
+name: 设备兼容性与故障
+description: 反馈识别、音频、安装或设备恢复问题
+body:
+  - type: input
+    id: hardware
+    attributes:
+      label: 设备与驱动版本
+      placeholder: Fosi Audio SK02 / BRAVO-HD 3.11.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: BravoDeck 版本与 Windows 版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤、预期和实际结果
+      description: 如涉及播放，请说明播放器、共享或独占模式、采样率及缓冲档位。请移除设备序列号。
+    validations:
+      required: true

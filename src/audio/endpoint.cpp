@@ -1,0 +1,196 @@
+#include "app/platform.h"
+#include <initguid.h>
+#include "endpoint.h"
+#include "drivers/bravo.h"
+#include <audioclient.h>
+#include <algorithm>
+#include <ks.h>
+#include <ksmedia.h>
+
+namespace deck {
+namespace {
+// The Windows property store prefixes the backing device instance with "{1}.".
+constexpr PROPERTYKEY backingDevice{
+    {0xb3f8fa53, 0x0004, 0x438e, {0x90, 0x03, 0x51, 0xa4, 0x6e, 0x13, 0x9b, 0xfc}}, 2};
+
+ComPtr<IMMDevice> findEndpoint(const wstring& id, EDataFlow flow) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDeviceCollection> list;
+    UINT count{};
+    if (id.empty() ||
+        FAILED(
+            CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
+        FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &list)) ||
+        FAILED(list->GetCount(&count)))
+        return {};
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> item;
+        ComPtr<IPropertyStore> store;
+        if (FAILED(list->Item(i, &item)) || FAILED(item->OpenPropertyStore(STGM_READ, &store)))
+            continue;
+        PROPVARIANT value{};
+        bool match = false;
+        if (SUCCEEDED(store->GetValue(backingDevice, &value)) && value.vt == VT_LPWSTR) {
+            auto usb = wcsstr(value.pwszVal, L"USB\\");
+            match = usb && !_wcsicmp(usb, id.c_str());
+        }
+        PropVariantClear(&value);
+        if (match)
+            return item;
+    }
+    return {};
+}
+
+Format current(IMMDevice* device) {
+    ComPtr<IPropertyStore> store;
+    Format result;
+    if (!device || FAILED(device->OpenPropertyStore(STGM_READ, &store)))
+        return result;
+    PROPVARIANT value{};
+    if (SUCCEEDED(store->GetValue(PKEY_AudioEngine_DeviceFormat, &value)) && value.vt == VT_BLOB &&
+        value.blob.cbSize >= sizeof(PCMWAVEFORMAT)) {
+        WAVEFORMATEXTENSIBLE fmt{};
+        memcpy(&fmt, value.blob.pBlobData, std::min<size_t>(sizeof(fmt), value.blob.cbSize));
+        int depth = fmt.Format.wBitsPerSample;
+        if (fmt.Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt.Samples.wValidBitsPerSample)
+            depth = fmt.Samples.wValidBitsPerSample;
+        result = {int(fmt.Format.nSamplesPerSec), depth, fmt.Format.nChannels};
+    }
+    PropVariantClear(&value);
+    return result;
+}
+
+// Private Windows audio policy ABI. Keep calls confined to the first four slots.
+struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) Policy : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, WAVEFORMATEX**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR, BOOL, WAVEFORMATEX**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat(PCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat(PCWSTR, WAVEFORMATEX*, WAVEFORMATEX*) = 0;
+};
+struct __declspec(uuid("870af99c-171d-4f9e-af0d-e63df40c2bc9")) PolicyClient;
+
+WAVEFORMATEXTENSIBLE pcm(int rate, int depth, int container, int channels) {
+    WAVEFORMATEXTENSIBLE fmt{};
+    auto& f = fmt.Format;
+    f.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    f.nChannels = WORD(channels);
+    f.nSamplesPerSec = rate;
+    f.wBitsPerSample = WORD(container);
+    f.nBlockAlign = WORD(channels * container / 8);
+    f.nAvgBytesPerSec = f.nBlockAlign * rate;
+    f.cbSize = sizeof(fmt) - sizeof(f);
+    fmt.Samples.wValidBitsPerSample = WORD(depth);
+    fmt.dwChannelMask = channels == 2 ? KSAUDIO_SPEAKER_STEREO : KSAUDIO_SPEAKER_MONO;
+    fmt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    return fmt;
+}
+} // namespace
+
+bool hasOutput(const wstring& id) {
+    return findEndpoint(id, eRender) != nullptr;
+}
+
+void Endpoint::connect(const wstring& id, bool input) {
+    *this = Endpoint{};
+    device = findEndpoint(id, input ? eCapture : eRender);
+    if (!device)
+        return;
+    wchar_t* key{};
+    if (SUCCEEDED(device->GetId(&key))) {
+        endpointId = key;
+        CoTaskMemFree(key);
+    }
+    device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &volume);
+    device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter);
+    if (volume)
+        volume->GetChannelCount(&channels);
+    if (meter &&
+        (FAILED(meter->GetMeteringChannelCount(&meterChannels)) || !meterChannels || meterChannels > 32))
+        meter.Reset();
+    refresh();
+    ComPtr<IAudioClient> client;
+    if (format.channels < 1 || format.channels > 2 ||
+        FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)))
+        return;
+    for (int rate : rates) {
+        for (int depth : depths) {
+            for (int container : {depth, 32}) {
+                auto fmt = pcm(rate, depth, container, format.channels);
+                if (client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr) == S_OK) {
+                    formats.push_back(fmt);
+                    break;
+                }
+                if (depth != 24)
+                    break;
+            }
+        }
+    }
+}
+
+bool Endpoint::supports(int rate, int bits) const {
+    return std::any_of(formats.begin(), formats.end(), [&](const auto& fmt) {
+        return int(fmt.Format.nSamplesPerSec) == rate && fmt.Samples.wValidBitsPerSample == bits;
+    });
+}
+
+HRESULT Endpoint::apply(int rate, int bits) {
+    for (auto& fmt : formats) {
+        if (int(fmt.Format.nSamplesPerSec) != rate || fmt.Samples.wValidBitsPerSample != bits)
+            continue;
+        ComPtr<Policy> policy;
+        auto hr = CoCreateInstance(__uuidof(PolicyClient), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&policy));
+        if (FAILED(hr))
+            return hr;
+        hr = policy->SetDeviceFormat(endpointId.c_str(), &fmt.Format, nullptr);
+        if (FAILED(hr))
+            return hr;
+        refresh();
+        return format.rate == rate && format.bits == bits ? S_OK : S_FALSE;
+    }
+    return AUDCLNT_E_UNSUPPORTED_FORMAT;
+}
+
+bool Endpoint::refresh() {
+    const auto before = format;
+    float old = gain, left = levels[0], right = levels[1];
+    bool wasMuted = muted;
+    format = current(device.Get());
+    if (volume) {
+        BOOL state{};
+        volume->GetMasterVolumeLevelScalar(&gain);
+        if (SUCCEEDED(volume->GetMute(&state)))
+            muted = state != FALSE;
+        for (UINT i = 0; i < std::min(channels, 2u); ++i)
+            volume->GetChannelVolumeLevelScalar(i, &levels[i]);
+    }
+    return before != format || old != gain || muted != wasMuted || left != levels[0] || right != levels[1];
+}
+
+bool Endpoint::setVolume(float scalar, int channel) {
+    if (!volume)
+        return false;
+    scalar = std::clamp(scalar, 0.0f, 1.0f);
+    auto hr = channel < 0 ? volume->SetMasterVolumeLevelScalar(scalar, nullptr)
+                          : volume->SetChannelVolumeLevelScalar(channel, scalar, nullptr);
+    if (FAILED(hr))
+        return false;
+    refresh();
+    return true;
+}
+
+bool Endpoint::mute() {
+    if (!volume || FAILED(volume->SetMute(!muted, nullptr)))
+        return false;
+    refresh();
+    return true;
+}
+
+bool Endpoint::peaks(float* values) {
+    float channelsNow[32]{};
+    if (!meter || FAILED(meter->GetChannelsPeakValues(meterChannels, channelsNow)))
+        return false;
+    values[0] = channelsNow[0];
+    values[1] = channelsNow[meterChannels > 1 ? 1 : 0];
+    return true;
+}
+} // namespace deck

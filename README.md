@@ -1,0 +1,47 @@
+# BravoDeck
+
+[![Windows](https://github.com/WenqiOfficial/BravoDeck/actions/workflows/windows.yml/badge.svg)](https://github.com/WenqiOfficial/BravoDeck/actions/workflows/windows.yml)
+
+面向 BRAVO-HD USB 声卡的轻量 Windows 控制面板。首款适配设备为 Fosi Audio SK02。用一个窗口选择 Windows 共享格式、调整 ASIO 缓冲、查看声道电平，或在唤醒后恢复设备。
+
+[下载安装版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64-Setup.exe) · [下载便携版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64.zip) · [版本与校验值](https://github.com/WenqiOfficial/BravoDeck/releases/latest)
+
+![BravoDeck 显示 Fosi Audio SK02 的 Windows 192 kHz / 32 bit 与 ASIO 32 bit / 10 ms 偏好](docs/BravoDeck.png)
+
+## 开始使用
+
+系统要求为 Windows 10 2004 或更高版本，x64。已有 BRAVO-HD 的用户解压便携版后运行 `BravoDeck.exe` 即可。安装版提供开始菜单入口及卸载功能。
+
+首次安装原厂驱动时，在齿轮菜单中点击「官方驱动安装」。程序从 Fosi 支持页获取 SK02 驱动包，校验后打开 SaviAudio 安装向导。离线安装可以直接选择本地原始 ZIP 或 MSI。驱动与 ASIO 由原厂安装包提供，使用独立的授权条款。[快速开始](docs/QuickStart.md) · [Fosi 支持页](https://support.fosiaudio.com/products/sk02)
+
+| 操作 | 位置 |
+| --- | --- |
+| 切换输出或录音端点格式 | Windows 共享区域，显示设备支持的组合 |
+| 调节音量、静音、左右联动 | 音量旋钮与声道页 |
+| 选择 ASIO 位深和 5 到 100 ms 缓冲 | ASIO 区域，释放音频流后设置 |
+| 查看实际 PCM / DSD 播放信息 | ASIO 工作时的底部状态栏 |
+| 快速切换低延迟、日常、稳定预设 | 设置页 |
+| 处理唤醒无声 | 设备恢复页，可重启所选声卡或重置 USB 端口 |
+| 登录与唤醒检查 | 设置页，默认关闭，实际重启需要管理员权限 |
+
+## 兼容性与性能
+
+0.1.0 是首个公开预览。已在 SK02 上核对设备识别、共享格式、可选档位和原厂 ASIO 待机设置。实际格式写入、DSD 播放、驱动安装及设备恢复仍需更多真机验证。USB 重置请求 Windows 重新枚举设备，物理供电行为取决于硬件。更多信息见[兼容性记录](docs/hardware.md)。
+
+程序使用原生 Win32 和 GDI。收起窗口后面板进程退出，托盘进程按事件唤醒。开发机单次测量中，单独启动托盘时私有提交约 1.63 MiB，工作集约 10.93 MiB。内存随系统环境变化。驱动和播放软件仍负责实际音频传输。
+
+## 编译
+
+安装 Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载、Windows SDK、CMake 3.23 或更高版本。用 PowerShell 7 执行以下命令。
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+./scripts/package.ps1
+```
+
+程序位于 `build/Release`。打包脚本首次运行时下载并校验固定版本的 Inno Setup 工具包，在 `dist` 生成安装程序、便携 ZIP 和 SHA-256 校验文件。
+
+[架构与交互](docs/architecture.md) · [维护和发布](docs/maintenance.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [版本历史](CHANGELOG.md)
+
+BravoDeck 是独立社区项目。自有代码与图标采用 [MIT](LICENSE) 许可。产品名称与商标归各自所有者所有。

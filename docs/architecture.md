@@ -1,0 +1,33 @@
+# 架构与交互
+
+## 生命周期
+
+同一个可执行文件按启动方式承担不同工作。通常启动时创建当前登录会话唯一的托盘进程。它接收 Explorer 重建、系统电源、托盘点击和显示面板消息。面板单独初始化 COM 和 Core Audio，窗口关闭后释放控件、声卡句柄和绘制资源。再次启动会请求已有托盘进程打开面板。
+
+| 目录 | 职责 | 主要入口 |
+| --- | --- | --- |
+| src/app | 托盘、启动项、子进程及安装入口 | main.cpp |
+| src/audio | Windows 端点匹配、格式探测、音量与电平 | Endpoint |
+| src/drivers | 原厂 ASIO 状态、偏好与版本 | readAsio、setAsio |
+| src/devices | 设备枚举、异常判断与恢复 | devices、recover |
+| src/ui | 交互状态、输入与 GDI 绘制 | Panel、Face |
+| resources | 清单、版本、图标及嵌入式原厂安装流程 | app.rc.in |
+| packaging、scripts | 按用户安装、便携打包及摘要 | BravoDeck.iss、package.ps1 |
+
+## 从设备到界面
+
+Configuration Manager 按 USB 枚举器查找已连接设备，用驱动服务或已知 SK02 接口筛选。Core Audio 属性保存底层设备实例，匹配完整实例后才绑定端点。设备选择按用户保存在 HKCU 下的 Software\BravoDeck。ASIO 偏好沿用厂商已有的用户级设置。两个相同型号的 DAC 可有独立的 Windows 端点，但共享原厂 ASIO 偏好。
+
+WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后重新枚举。窗口可见时每 700 ms 核对音频格式、音量与 ASIO。电平表在有信号时约 30 Hz 采样，安静时降至 8 Hz，仅在显示段变化时重绘。峰值保持 750 ms。托盘模式释放监听与电平计。
+
+## 交互与视觉
+
+576 × 542 逻辑像素是面板设计基准。DPI 改变时使用同一套逻辑坐标映射绘制和点击。前面板以石墨灰、琥珀色选中态、绿色连接状态区分读数层和操作层。设备选择器固定在顶栏，底部保留反馈和恢复入口。按键、数码字符、指示灯、旋钮和电平段统一在 Face 中绘制。修改布局时同步检查键盘焦点与命中区域。
+
+悬停、旋钮和页面过渡使用短时定时器，动画结束后停止。系统关闭窗口动画时直接显示最终状态。电平表只提交局部无效区域。进程不接管播放数据或改变播放器的音频线程优先级。
+
+## 恢复状态
+
+开启自动恢复后，登录或唤醒延时 8 秒检查首选设备，4 秒后再次确认。设备离线、被主动禁用或 ASIO 已加载时跳过。请求提权后，执行进程再次检查目标与故障状态。每轮最多重启一次。手动 USB 重置先找到复合设备父节点与所在集线器，逐端口匹配驱动键。找不到准确目标时返回错误。操作后最多等待约 10 秒确认输出端点重新出现。
+
+[Windows 设备格式](https://learn.microsoft.com/windows/win32/coreaudio/device-formats) · [端口重置](https://learn.microsoft.com/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port) · [USB 重新枚举](https://learn.microsoft.com/windows-hardware/drivers/usbcon/how-to-recover-from-usb-pipe-errors)

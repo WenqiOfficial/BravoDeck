@@ -1,0 +1,12 @@
+/build*/
+/out/
+/dist/
+/.vs/
+*.user
+*.pdb
+*.zip
+*.msi
+*.exe
+*.sys
+*.cat
+*.dll
