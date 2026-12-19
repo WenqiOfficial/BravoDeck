@@ -6,10 +6,12 @@ AppPublisher=BravoDeck contributors
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}.0
 AppSupportURL=https://github.com/WenqiOfficial/BravoDeck/issues
-DefaultDirName={localappdata}\Programs\BravoDeck
+DefaultDirName={autopf}\BravoDeck
 DefaultGroupName=BravoDeck
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+UsePreviousPrivileges=no
 MinVersion=10.0.19041
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -24,12 +26,19 @@ CloseApplications=yes
 RestartApplications=no
 AppMutex=Local\BravoDeck.Tray,Local\BravoDeck.Panel
 
+[Messages]
+PrivilegesRequiredOverrideTitle=安装 BravoDeck
+PrivilegesRequiredOverrideInstruction=谁可以使用 BravoDeck？
+PrivilegesRequiredOverrideText2=为所有用户安装需要管理员权限。
+PrivilegesRequiredOverrideCurrentUserRecommended=仅为我安装（推荐）(&M)%n默认位置为 AppData\Local\Programs\BravoDeck
+PrivilegesRequiredOverrideAllUsers=为所有用户安装(&A)%n默认位置为 Program Files\BravoDeck
+
 [Files]
 Source: "..\build\Release\BravoDeck.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\BravoDeck"; Filename: "{app}\BravoDeck.exe"
+Name: "{autoprograms}\BravoDeck"; Filename: "{app}\BravoDeck.exe"
 
 [Run]
 Filename: "{app}\BravoDeck.exe"; Description: "Open BravoDeck"; Flags: nowait postinstall skipifsilent; Check: HasDriver
