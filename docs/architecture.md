@@ -12,7 +12,7 @@
 | src/devices | 设备枚举、异常判断与恢复 | devices、recover |
 | src/ui | 交互状态、输入与 GDI 绘制 | Panel、Face |
 | resources | 清单、版本、图标及嵌入式原厂安装流程 | app.rc.in |
-| packaging、scripts | 按用户安装、便携打包及摘要 | BravoDeck.iss、package.ps1 |
+| packaging、scripts | 当前用户或所有用户安装、便携打包及摘要 | BravoDeck.iss、package.ps1 |
 
 ## 从设备到界面
 
