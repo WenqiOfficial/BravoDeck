@@ -6,7 +6,6 @@
 #include <initguid.h>
 #include <devpkey.h>
 #include <usbioctl.h>
-#include <algorithm>
 
 namespace deck {
 namespace {
@@ -165,14 +164,6 @@ std::vector<Device> devices() {
         result.push_back(std::move(d));
     }
     return result;
-}
-
-Device selectDevice(const std::vector<Device>& available, const wstring& wanted) {
-    if (wanted.empty())
-        return available.size() == 1 ? available.front() : Device{};
-    auto found = std::find_if(available.begin(), available.end(),
-                              [&](const Device& d) { return sameDevice(d.id, wanted); });
-    return found != available.end() ? *found : Device{};
 }
 
 int recover(const wstring& requested, bool cycle) {
