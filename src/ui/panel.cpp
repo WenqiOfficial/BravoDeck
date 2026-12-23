@@ -7,13 +7,19 @@
 namespace deck {
 namespace {
 constexpr UINT_PTR monitorTimer = 1, meterTimer = 2, motionTimer = 3, scanTimer = 4, noticeTimer = 5,
-                   processTimer = 6;
+                   processTimer = 6, flipTimer = 7;
 constexpr UINT refreshHardware = WM_APP + 12;
 int logical(int n, UINT dpi) {
     return MulDiv(n, 96, int(dpi));
 }
 int pixels(int n, UINT dpi) {
     return MulDiv(n, int(dpi), 96);
+}
+
+bool motionDisabled() {
+    BOOL motion = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
+    return !motion;
 }
 
 class Notifications final : public IMMNotificationClient {
@@ -75,6 +81,17 @@ wstring codeText(DWORD code) {
 }
 } // namespace
 
+RECT scaled(RECT area, UINT dpi) {
+    return {pixels(area.left, dpi), pixels(area.top, dpi), pixels(area.right, dpi), pixels(area.bottom, dpi)};
+}
+
+void MeterFlip::advance(Clock::time_point now) {
+    constexpr double durationMs = 280.;
+    const std::chrono::duration<double, std::milli> elapsed = now - last;
+    last = now;
+    phase = std::clamp(phase + (details ? 1. : -1.) * elapsed.count() / durationMs, 0., 1.);
+}
+
 void Panel::scan(const wstring& device) {
     auto wanted = device.empty() ? preferred() : device;
     hardware = devices();
@@ -108,14 +125,12 @@ void Panel::scan(const wstring& device) {
     automatic = number(settings, L"AutoRecover") != 0;
     if (page == Page::levels && audio.channels < 2)
         change(Page::mixer);
-    for (int i = 0; i < 2; ++i)
-        meter[i] = peak[i] = 0;
     if (device.empty() && !selected.id.empty() && wanted != selected.id)
         save(L"Device", selected.id);
     hover = pressed = focus = -1;
     if (GetCapture() == window)
         ReleaseCapture();
-    SetTimer(window, meterTimer, 100, nullptr);
+    resetMeter();
     InvalidateRect(window, nullptr, FALSE);
 }
 
@@ -144,10 +159,7 @@ void Panel::change(Page target) {
     if (!process)
         message.clear();
     error = false;
-    if (page == Page::mixer)
-        SetTimer(window, meterTimer, 100, nullptr);
-    else
-        KillTimer(window, meterTimer);
+    resetMeter();
     if (target == Page::settings) {
         startup = autoStart();
         automatic = number(settings, L"AutoRecover") != 0;
@@ -208,6 +220,7 @@ void Panel::command(Control c) {
         input = a == Action::input;
         audio.connect(selected.id, input);
         knob = audio.gain;
+        resetMeter();
         break;
     case Action::rate:
     case Action::bit: {
@@ -234,7 +247,7 @@ void Panel::command(Control c) {
             notify(L"设置未生效，请停止 ASIO 播放后重试", true);
         else
             notify(L"已保存，下一次启动 ASIO 音频流时生效");
-        asio = readAsio();
+        refresh();
         break;
     }
     case Action::mute:
@@ -332,18 +345,64 @@ void Panel::refresh() {
     auto next = readAsio();
     bool changed = audio.refresh();
     if (next != asio || changed) {
+        const bool streamChanged = asio.running() != next.running() || asio.stream != next.stream;
         asio = std::move(next);
-        animate();
+        if (streamChanged)
+            resetMeter();
+        if (knob != audio.gain)
+            animate();
+        else
+            InvalidateRect(window, nullptr, FALSE);
     }
 }
 
-void Panel::tickMeter() {
-    if (page != Page::mixer || !audio.metered()) {
+bool Panel::asioOutput() const {
+    // BRAVO-HD reports a driver-wide stream, without a USB instance ID.
+    return asio.running() && !input && selected.bravoDriver &&
+           std::count_if(hardware.begin(), hardware.end(), [](const Device& d) { return d.bravoDriver; }) == 1;
+}
+
+void Panel::resetMeter(bool failed) {
+    meterFailed = failed;
+    const bool direct = asioOutput();
+    const bool available = audio.metered(direct);
+    flip.details = direct && (!available || failed);
+    if (flip.details) {
+        flip.stream = asio.stream;
+    } else {
+        for (int i = 0; i < 2; ++i) {
+            meter[i] = peak[i] = 0;
+            hold[i] = 0;
+        }
+    }
+    const bool canFlip = page == Page::mixer && !reducedMotion && (flip.details || showMeter());
+    if (canFlip && flip.moving() && SetTimer(window, flipTimer, 15, nullptr)) {
+        flip.last = MeterFlip::Clock::now();
+    } else {
+        KillTimer(window, flipTimer);
+        flip.phase = double(flip.details);
+    }
+    if (page == Page::mixer && available)
+        SetTimer(window, meterTimer, failed ? 700 : 100, nullptr);
+    else
         KillTimer(window, meterTimer);
+}
+
+void Panel::tickMeter() {
+    if (page != Page::mixer || !audio.metered(asioOutput()))
+        return;
+    float sample[2]{};
+    if (!audio.peaks(sample)) {
+        if (!meterFailed) {
+            resetMeter(true);
+            InvalidateRect(window, nullptr, FALSE);
+        }
         return;
     }
-    float sample[2]{};
-    audio.peaks(sample);
+    if (meterFailed) {
+        resetMeter();
+        InvalidateRect(window, nullptr, FALSE);
+    }
     bool changed = false, moving = false;
     auto now = GetTickCount64();
     for (int i = 0; i < 2; ++i) {
@@ -361,8 +420,8 @@ void Panel::tickMeter() {
             std::round(high * 45) != std::round(peak[i] * 45))
             changed = true;
     }
-    if (changed) {
-        RECT r{pixels(55, dpi), pixels(174, dpi), pixels(374, dpi), pixels(207, dpi)};
+    if (changed && !flip.moving()) {
+        RECT r = scaled(meterBars, dpi);
         InvalidateRect(window, &r, FALSE);
     }
     SetTimer(window, meterTimer, moving ? 33 : 125, nullptr);
@@ -380,9 +439,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         dpi = GetDpiForWindow(window);
-        BOOL motion = TRUE;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
-        reducedMotion = !motion;
+        reducedMotion = motionDisabled();
         SetTimer(window, monitorTimer, 700, nullptr);
         scan();
         return 0;
@@ -396,6 +453,17 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
         return TRUE;
+    case WM_SETTINGCHANGE:
+        if (wp == SPI_SETCLIENTAREAANIMATION) {
+            reducedMotion = motionDisabled();
+            if (reducedMotion) {
+                KillTimer(window, motionTimer);
+                knob = audio.gain;
+                resetMeter(meterFailed);
+                InvalidateRect(window, nullptr, FALSE);
+            }
+        }
+        break;
     case WM_DPICHANGED: {
         dpi = HIWORD(wp);
         auto r = reinterpret_cast<RECT*>(lp);
@@ -412,6 +480,16 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case meterTimer:
             tickMeter();
             break;
+        case flipTimer: {
+            if (!flip.moving())
+                break;
+            flip.advance(MeterFlip::Clock::now());
+            if (!flip.moving())
+                KillTimer(window, flipTimer);
+            RECT area = scaled(meterStrip, dpi);
+            InvalidateRect(window, &area, FALSE);
+            break;
+        }
         case processTimer:
             pollJob();
             break;

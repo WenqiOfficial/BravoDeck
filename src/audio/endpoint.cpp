@@ -107,6 +107,10 @@ void Endpoint::connect(const wstring& id, bool input) {
     if (meter &&
         (FAILED(meter->GetMeteringChannelCount(&meterChannels)) || !meterChannels || meterChannels > 32))
         meter.Reset();
+    // The software peak meter returns silence when playback bypasses the Windows mixer.
+    DWORD support{};
+    hardwareMeter = meter && SUCCEEDED(meter->QueryHardwareSupport(&support)) &&
+                    (support & ENDPOINT_HARDWARE_SUPPORT_METER);
     refresh();
     ComPtr<IAudioClient> client;
     if (format.channels < 1 || format.channels > 2 ||

@@ -51,19 +51,29 @@ bool Asio::allows(int depth) const {
            (!mask || (mask & (2u << (it - depths.begin()))));
 }
 
+wstring AsioStream::encoding() const {
+    return dsd ? L"DSD" + std::to_wstring(dsd) : wstring(L"PCM");
+}
+
+wstring AsioStream::bufferTime() const {
+    if (rate <= 0 || frames <= 0)
+        return L"—";
+    wchar_t text[32];
+    swprintf_s(text, L"%.1f ms", frames * 1000.0 / rate);
+    return text;
+}
+
 wstring Asio::summary() const {
     if (!installed)
         return L"未安装";
     if (state < 0)
         return L"状态不可用";
     constexpr const wchar_t* states[]{L"待机", L"已加载", L"已初始化", L"就绪", L"播放中"};
-    if (state != 4 || !rate)
+    if (!running() || stream.rate <= 0)
         return states[state];
-    wchar_t text[128];
-    const auto kind = dsd ? L"DSD" + std::to_wstring(dsd) : wstring(L"PCM");
-    swprintf_s(text, L"%s   %d Hz   %d bit   %.1f ms", kind.c_str(), rate, actualBits,
-               frames * 1000.0 / rate);
-    return text;
+    const auto depth = stream.actualBits > 0 ? std::to_wstring(stream.actualBits) + L" bit" : L"—";
+    return L"ASIO   " + stream.encoding() + L"   " + std::to_wstring(stream.rate) + L" Hz   " + depth +
+           L"   " + stream.bufferTime();
 }
 
 Asio readAsio() {
@@ -97,11 +107,11 @@ Asio readAsio() {
         info.device = name;
     }
     if (b.state == 4) {
-        info.frames = int(b.frames);
-        info.rate = int(b.rate);
-        info.actualBits = int(b.actualBits);
+        info.stream.frames = int(b.frames);
+        info.stream.rate = int(b.rate);
+        info.stream.actualBits = int(b.actualBits);
         if (b.dsd)
-            info.dsd = b.dsd512 ? 512 : b.dsd256 ? 256 : b.dsd128 ? 128 : 64;
+            info.stream.dsd = b.dsd512 ? 512 : b.dsd256 ? 256 : b.dsd128 ? 128 : 64;
     }
     return info;
 }

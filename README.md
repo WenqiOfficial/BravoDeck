@@ -6,7 +6,7 @@
 
 [下载安装版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64-Setup.exe) · [下载便携版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64.zip) · [版本与校验值](https://github.com/WenqiOfficial/BravoDeck/releases/latest)
 
-![BravoDeck 显示 Fosi Audio SK02 的 Windows 192 kHz / 32 bit 与 ASIO 32 bit / 10 ms 偏好](docs/BravoDeck.png)
+![Fosi Audio SK02 正在通过 ASIO 播放 96.0 kHz、32 bit PCM，缓冲为 960 帧、10.0 ms。下方 Windows 共享设置为 352.8 kHz](docs/BravoDeck.png)
 
 ## 开始使用
 
@@ -18,8 +18,8 @@
 | --- | --- |
 | 切换输出或录音端点格式 | Windows 共享区域，显示设备支持的组合 |
 | 调节 Windows 音量、静音、左右联动 | 系统音量旋钮与声道页。SK02 机身音量同步暂不可用 |
-| 选择 ASIO 位深和 5 到 100 ms 缓冲 | ASIO 区域，释放音频流后设置 |
-| 查看实际 PCM / DSD 播放信息 | ASIO 工作时的底部状态栏 |
+| 选择 ASIO 位深和 5 到 100 ms 缓冲 | 「ASIO 偏好」区域，释放音频流后设置 |
+| 查看当前 ASIO 播放格式与缓冲 | SK02 直出时看左上数码屏，电平表翻面显示编码、缓冲帧数和时长 |
 | 快速切换低延迟、日常、稳定预设 | 设置页 |
 | 处理唤醒无声 | 设备恢复页，可重启所选声卡或重置 USB 端口 |
 | 登录与唤醒检查 | 设置页，默认关闭，实际重启需要管理员权限 |

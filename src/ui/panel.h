@@ -2,6 +2,7 @@
 #include "audio/endpoint.h"
 #include "devices/recovery.h"
 #include "drivers/bravo.h"
+#include <chrono>
 
 namespace deck {
 constexpr int width = 576, height = 542;
@@ -67,6 +68,20 @@ struct DialBitmap {
     std::vector<DWORD> pixels;
 };
 
+struct MeterFlip {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point last{};
+    AsioStream stream;
+    double phase{};
+    bool details{};
+    bool moving() const { return phase != double(details); }
+    void advance(Clock::time_point now);
+};
+
+constexpr RECT meterStrip{27, 169, 386, 237};
+constexpr RECT meterBars{55, 174, 374, 207};
+RECT scaled(RECT area, UINT dpi);
+
 struct Panel {
     HWND window{};
     UINT dpi{96};
@@ -86,6 +101,8 @@ struct Panel {
     int listOffset{};
     int startY{};
     float startGain{};
+    MeterFlip flip;
+    bool meterFailed{};
     float meter[2]{}, peak[2]{};
     ULONGLONG hold[2]{};
     float knob{};
@@ -98,6 +115,9 @@ struct Panel {
     void animate();
     void command(Control control);
     void refresh();
+    bool asioOutput() const;
+    bool showMeter() const { return !meterFailed && audio.metered(asioOutput()); }
+    void resetMeter(bool failed = false);
     void tickMeter();
     void pollJob();
     void gain(float value, int channel = -1);

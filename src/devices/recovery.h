@@ -5,6 +5,7 @@ struct Device {
     wstring id, name, version;
     ULONG problem{};
     bool started{};
+    bool bravoDriver{};
     bool isSk02() const;
 };
 std::vector<Device> devices();

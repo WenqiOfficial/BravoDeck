@@ -25,10 +25,12 @@ bool matchesSk02Interface(const wstring& id) {
     return _wcsnicmp(id.c_str(), prefix, ARRAYSIZE(prefix) - 1) == 0;
 }
 
-bool isAudio(DEVINST node, const wstring& id) {
+bool isAudio(DEVINST node, const wstring& id, bool* bravoDriver = nullptr) {
     auto service = property(node, DEVPKEY_Device_Service);
-    return _wcsicmp(service.c_str(), L"BvoHdUAC") == 0 || _wcsicmp(service.c_str(), L"BvoFSUac") == 0 ||
-           (_wcsicmp(service.c_str(), L"usbaudio2") == 0 && matchesSk02Interface(id));
+    bool bravo = _wcsicmp(service.c_str(), L"BvoHdUAC") == 0 || _wcsicmp(service.c_str(), L"BvoFSUac") == 0;
+    if (bravoDriver)
+        *bravoDriver = bravo;
+    return bravo || (_wcsicmp(service.c_str(), L"usbaudio2") == 0 && matchesSk02Interface(id));
 }
 
 wstring nodeId(DEVINST node) {
@@ -139,10 +141,13 @@ std::vector<Device> devices() {
         return result;
     for (auto id = list.data(); *id; id += wcslen(id) + 1) {
         DEVINST node{};
-        if (CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS || !isAudio(node, id))
+        Device d;
+        if (CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+            !isAudio(node, id, &d.bravoDriver))
             continue;
-        Device d{id, property(node, DEVPKEY_Device_FriendlyName),
-                 property(node, DEVPKEY_Device_DriverVersion)};
+        d.id = id;
+        d.name = property(node, DEVPKEY_Device_FriendlyName);
+        d.version = property(node, DEVPKEY_Device_DriverVersion);
         if (d.name.empty())
             d.name = property(node, DEVPKEY_Device_DeviceDesc);
         ULONG status{};

@@ -20,6 +20,7 @@ class Endpoint {
     ComPtr<IAudioEndpointVolume> volume;
     ComPtr<IAudioMeterInformation> meter;
     UINT meterChannels{};
+    bool hardwareMeter{};
     std::vector<WAVEFORMATEXTENSIBLE> formats;
     wstring endpointId;
 
@@ -32,7 +33,7 @@ class Endpoint {
     float levels[2]{};
     bool active() const { return device != nullptr; }
     bool adjustable() const { return volume != nullptr; }
-    bool metered() const { return meter != nullptr; }
+    bool metered(bool direct) const { return meter && (!direct || hardwareMeter); }
     void connect(const wstring& id, bool input = false);
     bool supports(int rate, int bits) const;
     HRESULT apply(int rate, int bits);
