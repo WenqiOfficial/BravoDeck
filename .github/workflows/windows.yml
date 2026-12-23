@@ -19,9 +19,7 @@ jobs:
           persist-credentials: false
       - name: Configure
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-      - name: Compile
-        run: cmake --build build --config Release --parallel
-      - name: Package
+      - name: Compile and package
         shell: pwsh
         run: |
           if ($env:GITHUB_REF_TYPE -eq 'tag') {

@@ -80,10 +80,15 @@ struct Preference {
 };
 
 wstring driverPath() {
-    auto path = readString(HKEY_LOCAL_MACHINE, asioKey, L"Driver");
-    if (path.empty())
-        path = readString(HKEY_LOCAL_MACHINE, asioKey, L"Driver", RRF_SUBKEY_WOW6432KEY);
-    return path;
+    for (DWORD view : {DWORD(RRF_SUBKEY_WOW6464KEY), DWORD(RRF_SUBKEY_WOW6432KEY)}) {
+        const auto path = readString(HKEY_LOCAL_MACHINE, asioKey, L"Driver", view);
+        if (path.empty())
+            continue;
+        const auto attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return path;
+    }
+    return {};
 }
 } // namespace
 
@@ -122,10 +127,8 @@ Asio readAsio(const Asio* cached) {
     Asio info;
     if (cached)
         info.installed = cached->installed;
-    else {
-        const auto path = driverPath();
-        info.installed = !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
-    }
+    else
+        info.installed = !driverPath().empty();
     if (!info.installed)
         return info;
     Mapping view(FILE_MAP_READ);
@@ -228,6 +231,8 @@ AsioResult setAsio(int depth, int delay) {
 
 wstring asioVersion() {
     auto path = driverPath();
+    if (path.empty())
+        return L"—";
     DWORD ignored{};
     DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
     std::vector<BYTE> data(size);

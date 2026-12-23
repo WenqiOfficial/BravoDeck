@@ -221,6 +221,8 @@ void openVendor() {
 
 int entry(HINSTANCE instance, int argc, LPWSTR* argv) {
     wstring mode = argc >= 2 ? argv[1] : L"";
+    if (mode == L"--first-run")
+        mode = readAsio().installed ? L"" : L"--setup";
     if (mode == L"--export-panel" && argc == 3)
         return exportPanel(argv[2]);
     if (mode == L"--panel" || mode == L"--setup-panel")
@@ -246,7 +248,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv)
         return 1;
-    const bool tray = argc < 2 || !wcscmp(argv[1], L"--tray") || !wcscmp(argv[1], L"--setup");
+    const bool tray = argc < 2 || !wcscmp(argv[1], L"--tray") || !wcscmp(argv[1], L"--setup") ||
+                      !wcscmp(argv[1], L"--first-run");
     auto hr = tray ? E_FAIL : CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int code = deck::entry(instance, argc, argv);
     LocalFree(argv);
