@@ -2,6 +2,10 @@
 #include "audio/endpoint.h"
 #include "devices/recovery.h"
 #include "drivers/bravo.h"
+#include <chrono>
+#include <memory>
+#include <map>
+#include <tuple>
 
 namespace deck {
 constexpr int width = 576, height = 542;
@@ -22,6 +26,7 @@ enum class Job
 };
 enum class Action
 {
+    none,
     minimize,
     close,
     options,
@@ -57,6 +62,7 @@ struct Control {
     Action action{};
     int value{};
     bool enabled{};
+    explicit operator bool() const { return enabled; }
     bool operator==(const Control& other) const { return action == other.action && value == other.value; }
 };
 
@@ -67,41 +73,82 @@ struct DialBitmap {
     std::vector<DWORD> pixels;
 };
 
+struct MeterFlip {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point last{};
+    AsioStream stream;
+    double phase{};
+    bool details{};
+    bool moving() const { return phase != double(details); }
+    void advance(Clock::time_point now);
+};
+
+constexpr RECT meterStrip{27, 169, 386, 237};
+constexpr RECT meterBars{55, 174, 374, 207};
+RECT scaled(RECT area, UINT dpi);
+struct DeviceScan;
+
+struct PaintCache {
+    HDC dc{};
+    HBITMAP strip{};
+    std::map<std::tuple<int, int, int>, HFONT> fonts;
+    PaintCache() = default;
+    PaintCache(const PaintCache&) = delete;
+    PaintCache& operator=(const PaintCache&) = delete;
+    ~PaintCache();
+    void clear();
+};
+
 struct Panel {
     HWND window{};
     UINT dpi{96};
     std::vector<Device> hardware;
     Device selected;
+    std::shared_ptr<DeviceScan> pending;
+    wstring requested;
+    bool rescan{}, wantInput{};
+    ComPtr<IAudioEndpointVolumeCallback> volumeCallback;
+    ULONGLONG lastRefresh{}, retryAfter{};
     Endpoint audio;
-    bool input{}, capture{}, startup{}, automatic{}, reducedMotion{};
+    bool input{}, capture{}, linked{true}, outputActive{}, startup{}, automatic{}, reducedMotion{};
     Asio asio;
     wstring version;
     Page page{Page::mixer};
     HANDLE process{};
+    ULONGLONG jobStarted{};
+    bool hidden{};
     Job job{};
     wstring message;
     bool error{};
     std::vector<Control> controls;
-    int hover{-1}, pressed{-1}, focus{-1};
+    Control hover, pressed, focus;
     int listOffset{};
     int startY{};
     float startGain{};
+    MeterFlip flip;
+    bool meterFailed{};
     float meter[2]{}, peak[2]{};
     ULONGLONG hold[2]{};
     float knob{};
     DialBitmap dialBitmap;
+    PaintCache paintCache;
     ULONGLONG animStart{}, pageStart{};
 
     void scan(const wstring& device = {});
+    void retryScan();
+    void finishScan();
     void change(Page target);
     void notify(const wstring& text, bool failed = false);
     void animate();
     void command(Control control);
-    void refresh();
+    void refresh(bool force = false);
+    bool asioOutput() const;
+    bool showMeter() const { return !meterFailed && audio.metered(asioOutput()); }
+    void resetMeter(bool failed = false);
     void tickMeter();
     void pollJob();
     void gain(float value, int channel = -1);
-    int hit(int x, int y) const;
+    Control hit(int x, int y) const;
     LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
 };
 

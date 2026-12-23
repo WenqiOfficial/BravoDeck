@@ -13,32 +13,46 @@ namespace {
 constexpr PROPERTYKEY backingDevice{
     {0xb3f8fa53, 0x0004, 0x438e, {0x90, 0x03, 0x51, 0xa4, 0x6e, 0x13, 0x9b, 0xfc}}, 2};
 
-ComPtr<IMMDevice> findEndpoint(const wstring& id, EDataFlow flow) {
+OutputState findEndpoint(const wstring& id, EDataFlow flow, ComPtr<IMMDevice>& endpoint) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDeviceCollection> list;
     UINT count{};
     if (id.empty() ||
         FAILED(
             CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
-        FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &list)) ||
+        FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED |
+                                                       DEVICE_STATE_UNPLUGGED, &list)) ||
         FAILED(list->GetCount(&count)))
-        return {};
+        return OutputState::unknown;
+    auto result = OutputState::missing;
     for (UINT i = 0; i < count; ++i) {
         ComPtr<IMMDevice> item;
         ComPtr<IPropertyStore> store;
-        if (FAILED(list->Item(i, &item)) || FAILED(item->OpenPropertyStore(STGM_READ, &store)))
+        if (FAILED(list->Item(i, &item)) || FAILED(item->OpenPropertyStore(STGM_READ, &store))) {
+            result = OutputState::unknown;
             continue;
+        }
         PROPVARIANT value{};
         bool match = false;
-        if (SUCCEEDED(store->GetValue(backingDevice, &value)) && value.vt == VT_LPWSTR) {
+        if (FAILED(store->GetValue(backingDevice, &value)))
+            result = OutputState::unknown;
+        else if (value.vt == VT_LPWSTR && value.pwszVal) {
             auto usb = wcsstr(value.pwszVal, L"USB\\");
             match = usb && !_wcsicmp(usb, id.c_str());
         }
         PropVariantClear(&value);
-        if (match)
-            return item;
+        if (!match)
+            continue;
+        DWORD state{};
+        if (FAILED(item->GetState(&state)))
+            return OutputState::unknown;
+        if (state == DEVICE_STATE_ACTIVE) {
+            endpoint = std::move(item);
+            return OutputState::active;
+        }
+        result = OutputState::inactive;
     }
-    return {};
+    return result;
 }
 
 Format current(IMMDevice* device) {
@@ -86,38 +100,39 @@ WAVEFORMATEXTENSIBLE pcm(int rate, int depth, int container, int channels) {
 }
 } // namespace
 
-bool hasOutput(const wstring& id) {
-    return findEndpoint(id, eRender) != nullptr;
+OutputState outputState(const wstring& id) {
+    ComPtr<IMMDevice> endpoint;
+    return findEndpoint(id, eRender, endpoint);
 }
 
-void Endpoint::connect(const wstring& id, bool input) {
-    *this = Endpoint{};
-    device = findEndpoint(id, input ? eCapture : eRender);
-    if (!device)
-        return;
+EndpointInfo probeEndpoint(const wstring& id, bool input) {
+    EndpointInfo info;
+    ComPtr<IMMDevice> device;
+    if (findEndpoint(id, input ? eCapture : eRender, device) != OutputState::active)
+        return info;
     wchar_t* key{};
-    if (SUCCEEDED(device->GetId(&key))) {
-        endpointId = key;
-        CoTaskMemFree(key);
-    }
-    device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &volume);
-    device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter);
-    if (volume)
-        volume->GetChannelCount(&channels);
-    if (meter &&
-        (FAILED(meter->GetMeteringChannelCount(&meterChannels)) || !meterChannels || meterChannels > 32))
-        meter.Reset();
-    refresh();
+    if (FAILED(device->GetId(&key)))
+        return info;
+    info.id = key;
+    CoTaskMemFree(key);
+    const auto format = current(device.Get());
     ComPtr<IAudioClient> client;
     if (format.channels < 1 || format.channels > 2 ||
         FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)))
-        return;
+        return info;
     for (int rate : rates) {
         for (int depth : depths) {
             for (int container : {depth, 32}) {
                 auto fmt = pcm(rate, depth, container, format.channels);
-                if (client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr) == S_OK) {
-                    formats.push_back(fmt);
+                // Probe driver candidates. The current shared mixer cannot enumerate new defaults.
+                auto hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr);
+                if (hr != S_OK && depth == container) {
+                    fmt.Format.wFormatTag = WAVE_FORMAT_PCM;
+                    fmt.Format.cbSize = 0;
+                    hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr);
+                }
+                if (hr == S_OK) {
+                    info.formats.push_back(fmt);
                     break;
                 }
                 if (depth != 24)
@@ -125,12 +140,69 @@ void Endpoint::connect(const wstring& id, bool input) {
             }
         }
     }
+    return info;
 }
 
-bool Endpoint::supports(int rate, int bits) const {
-    return std::any_of(formats.begin(), formats.end(), [&](const auto& fmt) {
-        return int(fmt.Format.nSamplesPerSec) == rate && fmt.Samples.wValidBitsPerSample == bits;
-    });
+Endpoint::~Endpoint() {
+    if (listener)
+        volume->UnregisterControlChangeNotify(listener.Get());
+}
+
+void Endpoint::bind(EndpointInfo info, IAudioEndpointVolumeCallback* callback) {
+    if (listener)
+        volume->UnregisterControlChangeNotify(listener.Get());
+    listener.Reset();
+    volume.Reset();
+    device.Reset();
+    meter.Reset();
+    channels = meterChannels = 0;
+    hardwareMeter = muted = false;
+    gain = levels[0] = levels[1] = 0;
+    format = {};
+    endpointId = std::move(info.id);
+    formats.clear();
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (endpointId.empty() ||
+        FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
+        FAILED(enumerator->GetDevice(endpointId.c_str(), &device)))
+        return;
+    DWORD state{};
+    if (FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE) {
+        device.Reset();
+        return;
+    }
+    formats = std::move(info.formats);
+    device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &volume);
+    device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter);
+    if (volume)
+        volume->GetChannelCount(&channels);
+    if (meter &&
+        (FAILED(meter->GetMeteringChannelCount(&meterChannels)) || !meterChannels || meterChannels > 32))
+        meter.Reset();
+    // The software peak meter returns silence when playback bypasses the Windows mixer.
+    DWORD support{};
+    hardwareMeter = meter && SUCCEEDED(meter->QueryHardwareSupport(&support)) &&
+                    (support & ENDPOINT_HARDWARE_SUPPORT_METER);
+    if (volume && callback && SUCCEEDED(volume->RegisterControlChangeNotify(callback)))
+        listener = callback;
+    refresh();
+}
+
+Format Endpoint::choice(int rate, int bits) const {
+    Format best{};
+    int distance = INT_MAX;
+    for (const auto& fmt : formats) {
+        const Format candidate{int(fmt.Format.nSamplesPerSec), fmt.Samples.wValidBitsPerSample,
+                               fmt.Format.nChannels};
+        if ((rate && rate != candidate.rate) || (bits && bits != candidate.bits))
+            continue;
+        const int delta = rate ? std::abs(candidate.bits - format.bits) : std::abs(candidate.rate - format.rate);
+        if (delta < distance || (delta == distance && candidate.bits > best.bits)) {
+            best = candidate;
+            distance = delta;
+        }
+    }
+    return best;
 }
 
 HRESULT Endpoint::apply(int rate, int bits) {
@@ -152,9 +224,13 @@ HRESULT Endpoint::apply(int rate, int bits) {
 
 bool Endpoint::refresh() {
     const auto before = format;
+    format = current(device.Get());
+    return refreshVolume() || before != format;
+}
+
+bool Endpoint::refreshVolume() {
     float old = gain, left = levels[0], right = levels[1];
     bool wasMuted = muted;
-    format = current(device.Get());
     if (volume) {
         BOOL state{};
         volume->GetMasterVolumeLevelScalar(&gain);
@@ -163,7 +239,7 @@ bool Endpoint::refresh() {
         for (UINT i = 0; i < std::min(channels, 2u); ++i)
             volume->GetChannelVolumeLevelScalar(i, &levels[i]);
     }
-    return before != format || old != gain || muted != wasMuted || left != levels[0] || right != levels[1];
+    return old != gain || muted != wasMuted || left != levels[0] || right != levels[1];
 }
 
 bool Endpoint::setVolume(float scalar, int channel) {
@@ -174,23 +250,26 @@ bool Endpoint::setVolume(float scalar, int channel) {
                           : volume->SetChannelVolumeLevelScalar(channel, scalar, nullptr);
     if (FAILED(hr))
         return false;
-    refresh();
+    refreshVolume();
     return true;
 }
 
 bool Endpoint::mute() {
     if (!volume || FAILED(volume->SetMute(!muted, nullptr)))
         return false;
-    refresh();
+    refreshVolume();
     return true;
 }
 
-bool Endpoint::peaks(float* values) {
+HRESULT Endpoint::peaks(float* values) {
     float channelsNow[32]{};
-    if (!meter || FAILED(meter->GetChannelsPeakValues(meterChannels, channelsNow)))
-        return false;
+    if (!meter)
+        return E_NOINTERFACE;
+    auto hr = meter->GetChannelsPeakValues(meterChannels, channelsNow);
+    if (FAILED(hr))
+        return hr;
     values[0] = channelsNow[0];
     values[1] = channelsNow[meterChannels > 1 ? 1 : 0];
-    return true;
+    return S_OK;
 }
 } // namespace deck

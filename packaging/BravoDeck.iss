@@ -34,25 +34,19 @@ PrivilegesRequiredOverrideCurrentUserRecommended=仅为我安装（推荐）(&M)
 PrivilegesRequiredOverrideAllUsers=为所有用户安装(&A)%n默认位置为 Program Files\BravoDeck
 
 [Files]
-Source: "..\build\Release\BravoDeck.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\BravoDeck"; Filename: "{app}\BravoDeck.exe"
 
 [Run]
-Filename: "{app}\BravoDeck.exe"; Description: "Open BravoDeck"; Flags: nowait postinstall skipifsilent; Check: HasDriver
-Filename: "{app}\BravoDeck.exe"; Parameters: "--setup"; Description: "Open BravoDeck driver setup"; Flags: nowait postinstall skipifsilent; Check: not HasDriver
+Filename: "{app}\BravoDeck.exe"; Parameters: "--first-run"; Description: "Open BravoDeck"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{app}\BravoDeck.exe"; Parameters: "--exit"; Flags: runhidden skipifdoesntexist; RunOnceId: "QuitBravoDeck"
 
 [Code]
-function HasDriver: Boolean;
-begin
-  Result := RegKeyExists(HKLM64, 'Software\ASIO\BRAVO-HD');
-end;
-
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   RunKey, Command: String;

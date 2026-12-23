@@ -1,8 +1,6 @@
 #include "panel.h"
 #include <algorithm>
 #include <cmath>
-#include <map>
-#include <tuple>
 #include <wincodec.h>
 
 namespace deck {
@@ -12,6 +10,7 @@ constexpr Color orange = RGB(255, 148, 66), amber = RGB(255, 182, 99), green = R
 constexpr Color face = RGB(43, 46, 50), ink = RGB(14, 16, 18), rim = RGB(71, 75, 79);
 constexpr Color paper = RGB(238, 236, 228), sub = RGB(174, 180, 184), dim = RGB(116, 123, 127);
 constexpr Color glass = RGB(17, 21, 21);
+constexpr Color unlit = RGB(45, 40, 33);
 constexpr double rad = 3.14159265358979 / 180.0;
 constexpr int dialSide = 144;
 
@@ -101,18 +100,20 @@ void renderDial(DialBitmap& dial) {
 }
 
 wstring khz(int rate) {
-    if (!rate)
+    if (rate <= 0)
         return L"—";
     wstring value = std::to_wstring(rate / 1000);
-    if (rate % 1000)
-        value += L"." + std::to_wstring(rate % 1000 / 100);
+    if (rate % 1000) {
+        value += L"." + std::to_wstring(1000 + rate % 1000).substr(1);
+        while (value.back() == L'0')
+            value.pop_back();
+    }
     return value;
 }
 
 class Face {
     Panel& p;
     HDC dc;
-    std::map<std::tuple<int, int, int>, HFONT> fonts;
     double hoverAmount;
     int yOffset{};
     void rect(int x, int y, int w, int h, Color c) {
@@ -143,16 +144,19 @@ class Face {
         SetDCBrushColor(dc, c);
         Ellipse(dc, x - r, y + yOffset - r, x + r + 1, y + yOffset + r + 1);
     }
-    void text(int x, int y, int w, int h, const wstring& value, int size, Color color,
-              UINT alignment = DT_LEFT, int weight = 500, int family = 0) {
-        auto& font = fonts[{size, weight, family}];
+    HFONT typeface(int size, int weight, int family) {
+        auto& font = p.paintCache.fonts[{size, weight, family}];
         if (!font) {
             constexpr PCWSTR faces[]{L"Microsoft YaHei UI", L"Consolas", L"Segoe UI", L"Segoe Fluent Icons"};
             font =
                 CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, faces[family]);
         }
-        auto previous = SelectObject(dc, font);
+        return font;
+    }
+    void text(int x, int y, int w, int h, const wstring& value, int size, Color color,
+              UINT alignment = DT_LEFT, int weight = 500, int family = 0) {
+        auto previous = SelectObject(dc, typeface(size, weight, family));
         SetTextColor(dc, color);
         RECT r{x, y + yOffset, x + w, y + h + yOffset};
         DrawTextW(dc, value.c_str(), int(value.size()), &r,
@@ -171,30 +175,37 @@ class Face {
         if (on)
             circle(x - 1, y - 1, 1, blend(c, paper, .7));
     }
-    int control(Action a, int x, int y, int w, int h, int value = 0, bool enabled = true) {
-        int id = int(p.controls.size());
-        p.controls.push_back({{x, y, x + w, y + h}, a, value, enabled});
-        return id;
+    Control control(Action a, int x, int y, int w, int h, int value = 0, bool enabled = true) {
+        p.controls.push_back({{x, y + yOffset, x + w, y + yOffset + h}, a, value, enabled});
+        return p.controls.back();
     }
     void key(Action a, int x, int y, int w, int h, const wstring& label, int value = 0, bool active = false,
              bool enabled = true, int family = 0, int size = 14) {
-        int id = control(a, x, y, w, h, value, enabled);
+        auto id = control(a, x, y, w, h, value, enabled);
         const bool down = p.pressed == id;
+        const bool shared = a == Action::rate || a == Action::bit || a == Action::output;
+        const bool preference = a == Action::asioBit || a == Action::buffer;
+        const bool secondary = active && ((preference && !enabled) || (shared && p.asioOutput()));
         const double t = p.hover == id && enabled ? hoverAmount : 0;
-        Color top = active ? RGB(112, 72, 43) : RGB(66, 71, 76);
-        Color bottom = active ? RGB(81, 52, 34) : RGB(45, 49, 54);
         rect(x, y + 1, w, h, RGB(62, 65, 68));
         rect(x, y, w, h, p.focus == id ? paper : ink);
-        gradient(x + 1, y + 1, w - 2, h - 2, blend(top, paper, t * .10), blend(bottom, paper, t * .08));
-        if (!enabled)
-            rect(x + 1, y + 1, w - 2, h - 2, RGB(40, 43, 46));
         if (down)
             rect(x + 1, y + 1, w - 2, h - 2, RGB(33, 35, 38));
-        rect(x + 2, y + 1, w - 4, 1, active ? orange : enabled && !down ? RGB(94, 101, 106) : face);
+        else if (secondary)
+            rect(x + 1, y + 1, w - 2, h - 2, blend(RGB(64, 71, 77), paper, t * .08));
+        else if (!enabled)
+            rect(x + 1, y + 1, w - 2, h - 2, RGB(40, 43, 46));
+        else {
+            Color top = active ? RGB(112, 72, 43) : RGB(66, 71, 76);
+            Color bottom = active ? RGB(81, 52, 34) : RGB(45, 49, 54);
+            gradient(x + 1, y + 1, w - 2, h - 2, blend(top, paper, t * .10), blend(bottom, paper, t * .08));
+        }
+        Color edge = enabled && !down ? RGB(94, 101, 106) : face;
+        if (active)
+            edge = secondary ? sub : orange;
+        rect(x + 2, y + 1, w - 4, 1, edge);
         text(x + 2, y + int(down), w - 4, h, label, size,
-             !enabled ? dim
-             : active ? amber
-                      : paper,
+             secondary ? paper : !enabled ? dim : active ? amber : paper,
              DT_CENTER, active ? 700 : 500, family);
     }
     void section(int x, int y, int w, const wstring& title, const wstring& value = L"") {
@@ -210,7 +221,7 @@ class Face {
         for (int i = 0; i < 4; ++i)
             rect(20 + i * 6, 24 - bars[i] / 2, 4, bars[i], orange);
         text(51, 0, 157, 48, L"BravoDeck", 23, paper, DT_LEFT, 700, 2);
-        int picker = control(Action::select, 188, 8, 237, 32);
+        auto picker = control(Action::select, 188, 8, 237, 32);
         well(188, 9, 237, 30, glass);
         led(203, 24, green, p.audio.active());
         text(216, 9, 175, 30, p.selected.id.empty() ? L"选择设备" : p.selected.name, 14,
@@ -227,11 +238,9 @@ class Face {
         }
     }
 
-    void digit(int x, int y, wchar_t c, Color lit) {
-        constexpr int masks[]{63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
-        int mask = c == '-' ? 64 : masks[c - L'0'];
+    void digit(int x, int y, int mask) {
         for (int i = 0; i < 7; ++i) {
-            Color color = mask & (1 << i) ? lit : RGB(45, 40, 33);
+            Color color = mask & (1 << i) ? amber : unlit;
             if (i == 0 || i == 3 || i == 6) {
                 int sy = y + (i == 0 ? 0 : i == 3 ? 40 : 20);
                 rect(x + 4, sy, 17, 4, color);
@@ -244,32 +253,131 @@ class Face {
             }
         }
     }
-    void digits(int x, int y, const wstring& value) {
-        for (wchar_t ch : value) {
-            if (ch == L'.') {
-                rect(x - 1, y + 40, 4, 4, amber);
-                x += 7;
-            } else {
-                digit(x, y, ch, amber);
-                x += 30;
+    void readout(int rate, int bits) {
+        constexpr int masks[]{63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
+        constexpr int dash = 64;
+        constexpr int y = 111;
+        // Fixed sockets, including the unlit segments of leading digits.
+        auto integer = [&](int x, int places, int value) {
+            const bool missing = value <= 0;
+            for (int i = places - 1; i >= 0; --i) {
+                const int mask = missing ? dash : value ? masks[value % 10] : 0;
+                digit(x + i * 30, y, mask);
+                value /= 10;
+            }
+        };
+        integer(40, 3, rate / 1000);
+        rect(129, y + 40, 4, 4, rate > 0 ? amber : unlit);
+        digit(137, y, rate > 0 ? masks[rate / 100 % 10] : dash);
+        rect(239, y + 1, 1, 42, RGB(55, 58, 53));
+        integer(276, 2, bits <= 99 ? bits : 0);
+
+        const int baseline = y + 44 + yOffset;
+        auto previous = SelectObject(dc, typeface(19, 600, 1));
+        auto alignment = SetTextAlign(dc, TA_LEFT | TA_BASELINE);
+        SetTextColor(dc, sub);
+        TextOutW(dc, 172, baseline, L"kHz", 3);
+        TextOutW(dc, 341, baseline, L"bit", 3);
+        SetTextAlign(dc, alignment);
+        SelectObject(dc, previous);
+    }
+    void streamDetails(const AsioStream& stream) {
+        constexpr int w = 115;
+        auto field = [&](int column, PCWSTR name, const wstring& value) {
+            const int x = 34 + column * w;
+            if (column)
+                rect(x, 183, 1, 40, RGB(55, 60, 58));
+            text(x, 177, w, 19, name, 12, sub, DT_CENTER);
+            text(x, 196, w, 32, value, 21, paper, DT_CENTER, 600, 1);
+        };
+        field(0, L"编码", stream.encoding());
+        field(1, L"缓冲帧数", stream.frames > 0 ? std::to_wstring(stream.frames) : L"—");
+        field(2, L"缓冲时长", stream.bufferTime());
+    }
+    void strip() {
+        constexpr int x = 34, y = 171, w = 345, h = 64;
+        constexpr Color slot = RGB(9, 12, 12);
+        rect(meterStrip.left, meterStrip.top, meterStrip.right - meterStrip.left,
+             meterStrip.bottom - meterStrip.top, slot);
+        for (int pivot : {28, 379})
+            gradient(pivot, 200, 6, 6, rim, glass);
+
+        const bool moving = p.flip.moving();
+        const bool details = moving ? p.flip.phase >= .5 : p.asioOutput() && !p.showMeter();
+        gradient(x, y, w, h, RGB(27, 32, 32), RGB(15, 19, 19));
+        if (details)
+            streamDetails(moving ? p.flip.stream : p.asio.stream);
+        else if (moving || p.showMeter())
+            meters();
+        else
+            text(x, y, w, h, L"电平不可用", 13, sub, DT_CENTER);
+
+        int top = y, bottom = y + h;
+        double tilt = 0;
+        if (moving) {
+            // Foreshorten the finished face in the paint buffer. Swap sides edge-on.
+            const double angle = p.flip.phase * 180 * rad;
+            tilt = std::sin(angle);
+            const int visible = std::max(3, int(std::lround(h * std::abs(std::cos(angle)))));
+            const int offset = int(std::lround(2 * std::sin(2 * angle)));
+            top = y + std::clamp((h - visible) / 2 + offset, 0, h - visible);
+            bottom = top + visible;
+            if (visible < h) {
+                const auto prior = SetStretchBltMode(dc, HALFTONE);
+                SetBrushOrgEx(dc, 0, 0, nullptr);
+                StretchBlt(dc, x, top + yOffset, w, visible, dc, x, y + yOffset, w, h, SRCCOPY);
+                SetStretchBltMode(dc, prior);
+                rect(x, y, w, top - y, slot);
+                rect(x, bottom, w, y + h - bottom, slot);
+                // Use a dark pixel from the fixed housing for the shadow, without another bitmap.
+                BYTE shadow = BYTE(160 * tilt * tilt * tilt * tilt);
+                AlphaBlend(dc, x, top + yOffset, w, visible, dc, 28, 172 + yOffset, 1, 1,
+                           {AC_SRC_OVER, 0, shadow, 0});
             }
         }
+        const Color edge = blend(RGB(48, 54, 53), sub, tilt * .85);
+        rect(x, top, w, 1, edge);
+        rect(x, bottom - 1, w, 1, blend(ink, rim, tilt));
     }
     void display() {
         well(19, 67, 375, 179, RGB(9, 11, 12));
         gradient(23, 71, 367, 171, RGB(25, 29, 28), RGB(13, 17, 17));
-        text(39, 79, 165, 19, p.input ? L"INPUT  /  kHz" : L"OUTPUT  /  kHz", 13, sub, DT_LEFT, 600, 1);
-        text(230, 79, 145, 19, L"DEPTH  /  bit", 13, sub, DT_LEFT, 600, 1);
-        auto fmt = p.audio.format;
-        digits(40, 105, fmt.rate ? khz(fmt.rate) : L"---");
-        digits(231, 105, fmt.bits ? std::to_wstring(fmt.bits) : L"--");
-        rect(207, 85, 1, 65, RGB(55, 58, 53));
-        led(319, 116, green, p.audio.active());
-        text(331, 106, 49, 20, L"USB", 14, p.audio.active() ? green : dim, DT_LEFT, 600, 1);
-        led(319, 139, orange, p.asio.state == 4);
-        text(331, 129, 49, 20, L"ASIO", 14, p.asio.state == 4 ? amber : dim, DT_LEFT, 600, 1);
-        rect(39, 164, 331, 1, RGB(52, 55, 51));
-        meters();
+        const bool direct = p.asioOutput();
+        const bool metered = direct && p.showMeter();
+        const auto& stream = p.asio.stream;
+        const int rate = direct ? stream.rate : p.audio.format.rate;
+        const int bits = direct ? stream.actualBits : p.audio.format.bits;
+        const bool showHz = rate > 0 && (rate < 1000 || rate > 999900 || rate % 100 != 0);
+        const bool connected = direct || p.audio.active();
+        const int statusX = metered ? 202 : 252;
+        led(45, 91, green, connected);
+        wstring status;
+        if (direct) {
+            auto heading = [&](int x, int w, const wstring& label, Color color, int weight) {
+                text(x, 78, w, 25, label, 16, color, DT_LEFT, weight, 2);
+            };
+            heading(58, 48, L"ASIO", paper, 700);
+            rect(109, 84, 1, 14, rim);
+            if (metered) {
+                heading(122, statusX - 122, stream.encoding(), sub, 600);
+                status = stream.bufferTime();
+                if (stream.frames > 0)
+                    status += L"  ·  " + std::to_wstring(stream.frames) + L" 帧";
+            } else {
+                const auto& device = p.asio.device;
+                heading(122, statusX - 122, device.empty() ? L"BRAVO-HD" : device, sub, 600);
+                status = stream.dsd ? L"驱动传输格式" : L"播放中";
+            }
+        } else {
+            text(58, 78, 160, 25, L"Windows 共享", 14, paper, DT_LEFT, 700);
+            status = !connected ? L"未连接" : p.input ? L"输入" : L"输出";
+        }
+        // Preserve the exact rate in the header if it cannot fit the fixed xxx.x kHz scale.
+        if (showHz)
+            status = std::to_wstring(rate) + L" Hz" + (metered ? L" · " + stream.bufferTime() : L"");
+        text(statusX, 78, 373 - statusX, 25, status, 13, direct ? green : sub, DT_RIGHT, direct ? 600 : 500);
+        readout(showHz ? 0 : rate, bits);
+        strip();
     }
     void meters() {
         gradient(55, 174, 319, 33, RGB(18, 22, 21), RGB(16, 20, 20));
@@ -285,11 +393,9 @@ class Face {
         constexpr PCWSTR scale[]{L"-60", L"-48", L"-36", L"-24", L"-12", L"0"};
         for (int i = 0; i < 6; ++i)
             text(43 + i * 62, 209, 32, 18, scale[i], 12, sub, DT_CENTER, 400, 1);
-        if (!p.audio.metered())
-            text(41, 224, 320, 16, L"电平不可用", 11, dim, DT_CENTER);
     }
     void dial() {
-        int id = control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
+        auto id = control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
         constexpr int x = 482, y = 141;
         int left = x - dialSide / 2, top = y + yOffset - dialSide / 2;
         POINT bounds[]{{left, top}, {left + dialSide, top + dialSide}};
@@ -337,7 +443,7 @@ class Face {
         text(21, 306, 244, 22, L"采样率  /  kHz", 12, sub);
         int n = 0;
         for (int rate : rates) {
-            bool supported = p.audio.supports(rate, fmt.bits);
+            bool supported = p.audio.choice(rate, 0).rate != 0;
             if (!supported && rate != fmt.rate && (rate == 32000 || rate > 384000))
                 continue;
             key(Action::rate, 21 + (n % 4) * 62, 331 + (n / 4) * 31, 57, 27, khz(rate), rate,
@@ -348,14 +454,17 @@ class Face {
             text(21, 400, 244, 22, L"位深", 12, sub);
         for (int i = 0; i < 3; ++i)
             key(Action::bit, 21 + i * 83, 432, 77, 32, std::to_wstring(depths[i]) + L" bit", depths[i],
-                fmt.bits == depths[i], p.audio.supports(fmt.rate, depths[i]), 1);
-        section(308, 276, 247, L"ASIO",
-                p.asio.state == 4 && !p.asio.device.empty() ? p.asio.device : p.asio.summary());
+                fmt.bits == depths[i], p.audio.choice(0, depths[i]).rate != 0, 1);
+        if (p.asio.running()) {
+            section(308, 276, 247, L"ASIO 偏好", L"已锁定");
+            text(497, 276, 18, 23, L"\uE72E", 12, sub, DT_CENTER, 400, 3);
+        } else
+            section(308, 276, 247, L"ASIO 偏好", p.asio.summary());
         if (!p.asio.installed) {
-            key(Action::options, 308, 323, 244, 40, L"安装 BRAVO-HD 驱动");
+            key(Action::options, 308, 323, 244, 40, L"安装 BRAVO-HD 驱动", 1);
             return;
         }
-        text(308, 306, 246, 22, L"首选位深", 12, sub);
+        text(308, 306, 246, 22, L"位深", 12, sub);
         for (int i = 0; i < 3; ++i)
             key(Action::asioBit, 308 + i * 83, 331, 78, 29, std::to_wstring(depths[i]) + L" bit", depths[i],
                 p.asio.bits == depths[i], p.asio.allows(depths[i]), 1);
@@ -405,7 +514,7 @@ class Face {
             section(24, 78, 528, L"USB 音频设备");
             if (p.hardware.empty()) {
                 text(24, 132, 528, 42, L"等待连接 BRAVO-HD 设备", 16, sub, DT_CENTER);
-                key(Action::options, 165, 207, 246, 42, L"驱动与诊断");
+                key(Action::options, 165, 207, 246, 42, L"驱动与诊断", 1);
             }
             for (int i = p.listOffset; i < int(p.hardware.size()) && i < p.listOffset + 6; ++i) {
                 const auto& item = p.hardware[i];
@@ -421,7 +530,7 @@ class Face {
                 int y = 155 + 95 * i;
                 auto val = p.audio.levels[i];
                 text(27, y, 42, 32, i ? L"R" : L"L", 18, amber, DT_CENTER, 700, 1);
-                int id = control(i ? Action::right : Action::left, 75, y, 390, 34, 0, p.audio.channels >= 2);
+                auto id = control(i ? Action::right : Action::left, 75, y, 390, 34, 0, p.audio.channels >= 2);
                 well(75, y + 12, 389, 10, ink);
                 rect(77, y + 14, int(384 * val), 5, orange);
                 int x = 77 + int(384 * val);
@@ -430,13 +539,13 @@ class Face {
                 text(471, y, 78, 32, std::to_wstring(int(val * 100 + .5f)) + L"%", 16, paper, DT_CENTER, 500,
                      1);
             }
-            key(Action::link, 166, 354, 244, 39, L"左右联动", 0, p.audio.linked);
+            key(Action::link, 166, 354, 244, 39, L"左右联动", 0, p.linked);
             return;
         }
         section(24, 78, 528, L"设备恢复", p.selected.name);
         well(24, 123, 527, 108, glass);
-        led(51, 156, green, p.audio.active());
-        text(70, 136, 448, 40, p.audio.active() ? L"Windows 已识别输出端点" : L"输出端点不可用", 17, paper);
+        led(51, 156, green, p.outputActive);
+        text(70, 136, 448, 40, p.outputActive ? L"Windows 已识别输出端点" : L"输出端点不可用", 17, paper);
         text(70, 182, 447, 27, p.selected.id, 13, sub, DT_LEFT, 500, 1);
         text(25, 259, 523, 26, L"恢复操作会中断此设备的播放与录音。", 14, sub);
         key(Action::restart, 24, 304, 254, 44, L"重启声卡", 0, true, !p.process && !p.selected.id.empty());
@@ -449,16 +558,16 @@ class Face {
     Face(Panel& owner, HDC target) : p(owner), dc(target) {
         hoverAmount = std::min(1., double(GetTickCount64() - p.animStart) / 115.);
     }
-    ~Face() {
-        for (auto& [key, font] : fonts)
-            DeleteObject(font);
-    }
-    void draw(bool onlyMeters = false) {
+    void draw(bool onlyMeters = false, bool onlyStrip = false) {
         SetBkMode(dc, TRANSPARENT);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
         if (onlyMeters) {
             meters();
+            return;
+        }
+        if (onlyStrip) {
+            strip();
             return;
         }
         p.controls.clear();
@@ -478,7 +587,8 @@ class Face {
         rect(0, 486, width, 56, RGB(34, 37, 40));
         bool main = p.page == Page::mixer;
         bool onSettings = p.page == Page::settings;
-        if (p.message.empty() && !p.process && (p.asio.state != 4 || !main)) {
+        const bool separateStream = main && p.asio.running() && !p.asioOutput();
+        if (p.message.empty() && !p.process && !separateStream) {
             if (onSettings)
                 key(Action::exit, 20, 499, 101, 29, L"退出程序", 0, false, !p.process, 0, 13);
             else if (main)
@@ -486,7 +596,7 @@ class Face {
             if (main && p.audio.active()) {
                 const bool sk02Output = !p.input && p.selected.isSk02();
                 const auto info = L"USB / " + std::to_wstring(p.audio.format.channels) + L" CH · " +
-                                  (p.asio.installed ? L"BRAVO-HD" : L"Windows Audio");
+                                  (p.selected.bravoDriver ? L"BRAVO-HD" : L"Windows Audio");
                 text(125, 498, sk02Output ? 189 : 322, 32, info, 13, sub, DT_CENTER, 600, 1);
                 if (sk02Output) {
                     rect(318, 507, 1, 14, rim);
@@ -509,34 +619,58 @@ class Face {
 };
 } // namespace
 
+PaintCache::~PaintCache() {
+    clear();
+}
+
+void PaintCache::clear() {
+    if (dc)
+        DeleteDC(dc);
+    if (strip)
+        DeleteObject(strip);
+    dc = nullptr;
+    strip = nullptr;
+    for (const auto& [key, font] : fonts)
+        DeleteObject(font);
+    fonts.clear();
+}
+
 void paint(Panel& p, HDC output, const RECT& dirty) {
+    if (IsRectEmpty(&dirty))
+        return;
     RECT size{};
     GetClientRect(p.window, &size);
-    auto dc = CreateCompatibleDC(output);
-    auto bitmap = CreateCompatibleBitmap(output, dirty.right - dirty.left, dirty.bottom - dirty.top);
-    if (!dc || !bitmap) {
-        if (bitmap)
-            DeleteObject(bitmap);
-        if (dc)
-            DeleteDC(dc);
+    const auto bars = scaled(meterBars, p.dpi);
+    const auto strip = scaled(meterStrip, p.dpi);
+    const bool mixer = p.page == Page::mixer;
+    const bool barsOnly = mixer && EqualRect(&dirty, &bars) && !p.flip.moving() && p.showMeter();
+    const bool stripOnly = mixer && EqualRect(&dirty, &strip);
+    auto& cache = p.paintCache;
+    if (!cache.dc)
+        cache.dc = CreateCompatibleDC(output);
+    auto dc = cache.dc;
+    if (!dc)
         return;
-    }
+    if ((barsOnly || stripOnly) && !cache.strip)
+        cache.strip = CreateCompatibleBitmap(output, strip.right - strip.left, strip.bottom - strip.top);
+    auto bitmap = barsOnly || stripOnly
+                      ? cache.strip
+                      : CreateCompatibleBitmap(output, dirty.right - dirty.left, dirty.bottom - dirty.top);
+    if (!bitmap)
+        return;
     auto old = SelectObject(dc, bitmap);
     SetMapMode(dc, MM_ANISOTROPIC);
     SetWindowExtEx(dc, width, height, nullptr);
     SetViewportExtEx(dc, size.right, size.bottom, nullptr);
     SetViewportOrgEx(dc, -dirty.left, -dirty.top, nullptr);
-    bool metersOnly = p.page == Page::mixer && dirty.top == MulDiv(174, int(p.dpi), 96) &&
-                      dirty.bottom == MulDiv(207, int(p.dpi), 96) &&
-                      dirty.left == MulDiv(55, int(p.dpi), 96) && dirty.right == MulDiv(374, int(p.dpi), 96);
-    Face(p, dc).draw(metersOnly);
+    Face(p, dc).draw(barsOnly, stripOnly);
     SetMapMode(dc, MM_TEXT);
     SetViewportOrgEx(dc, 0, 0, nullptr);
     BitBlt(output, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top, dc, 0, 0,
            SRCCOPY);
     SelectObject(dc, old);
-    DeleteObject(bitmap);
-    DeleteDC(dc);
+    if (bitmap != cache.strip)
+        DeleteObject(bitmap);
 }
 
 int exportPanel(const wchar_t* file) {
@@ -546,13 +680,9 @@ int exportPanel(const wchar_t* file) {
     p.hardware = devices();
     auto wanted = preferred();
     if (!p.hardware.empty()) {
-        auto chosen =
-            std::find_if(p.hardware.begin(), p.hardware.end(), [&](auto& d) { return d.id == wanted; });
-        p.selected = chosen == p.hardware.end() ? p.hardware.front() : *chosen;
-        p.audio.connect(p.selected.id);
-        Endpoint recording;
-        recording.connect(p.selected.id, true);
-        p.capture = recording.active();
+        p.selected = selectDevice(p.hardware, wanted);
+        p.audio.bind(probeEndpoint(p.selected.id, false));
+        p.capture = !probeEndpoint(p.selected.id, true).id.empty();
         p.knob = p.audio.gain;
     }
     p.asio = readAsio();

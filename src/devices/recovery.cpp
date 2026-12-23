@@ -6,7 +6,6 @@
 #include <initguid.h>
 #include <devpkey.h>
 #include <usbioctl.h>
-#include <algorithm>
 
 namespace deck {
 namespace {
@@ -25,10 +24,12 @@ bool matchesSk02Interface(const wstring& id) {
     return _wcsnicmp(id.c_str(), prefix, ARRAYSIZE(prefix) - 1) == 0;
 }
 
-bool isAudio(DEVINST node, const wstring& id) {
+bool isAudio(DEVINST node, const wstring& id, bool* bravoDriver = nullptr) {
     auto service = property(node, DEVPKEY_Device_Service);
-    return _wcsicmp(service.c_str(), L"BvoHdUAC") == 0 || _wcsicmp(service.c_str(), L"BvoFSUac") == 0 ||
-           (_wcsicmp(service.c_str(), L"usbaudio2") == 0 && matchesSk02Interface(id));
+    bool bravo = _wcsicmp(service.c_str(), L"BvoHdUAC") == 0 || _wcsicmp(service.c_str(), L"BvoFSUac") == 0;
+    if (bravoDriver)
+        *bravoDriver = bravo;
+    return bravo || (_wcsicmp(service.c_str(), L"usbaudio2") == 0 && matchesSk02Interface(id));
 }
 
 wstring nodeId(DEVINST node) {
@@ -104,20 +105,25 @@ int restart(const wstring& id) {
                         &si, &pi))
         return int(GetLastError());
     CloseHandle(pi.hThread);
-    DWORD code = ERROR_TIMEOUT;
-    if (WaitForSingleObject(pi.hProcess, 30000) == WAIT_OBJECT_0)
-        GetExitCodeProcess(pi.hProcess, &code);
+    // This worker owns the recovery mutex until pnputil really exits.
+    DWORD code{};
+    if (WaitForSingleObject(pi.hProcess, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(pi.hProcess, &code))
+        code = GetLastError();
     CloseHandle(pi.hProcess);
     return int(code);
 }
 
 bool unhealthy(const wstring& id) {
     for (const auto& item : devices()) {
-        if (item.id != id || item.problem == CM_PROB_DISABLED || item.problem == CM_PROB_HARDWARE_DISABLED)
+        if (!sameDevice(item.id, id) || !item.statusKnown || item.problem == CM_PROB_DISABLED ||
+            item.problem == CM_PROB_HARDWARE_DISABLED)
             continue;
         if (readAsio().state != 0)
             return false;
-        return item.problem || !item.started || !hasOutput(id);
+        const auto output = outputState(id);
+        if (output == OutputState::unknown || output == OutputState::inactive)
+            return false;
+        return item.problem || !item.started || output == OutputState::missing;
     }
     return false;
 }
@@ -139,25 +145,32 @@ std::vector<Device> devices() {
         return result;
     for (auto id = list.data(); *id; id += wcslen(id) + 1) {
         DEVINST node{};
-        if (CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS || !isAudio(node, id))
+        Device d;
+        if (CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+            !isAudio(node, id, &d.bravoDriver))
             continue;
-        Device d{id, property(node, DEVPKEY_Device_FriendlyName),
-                 property(node, DEVPKEY_Device_DriverVersion)};
+        d.id = id;
+        d.name = property(node, DEVPKEY_Device_FriendlyName);
+        d.version = property(node, DEVPKEY_Device_DriverVersion);
         if (d.name.empty())
             d.name = property(node, DEVPKEY_Device_DeviceDesc);
-        ULONG status{};
-        if (CM_Get_DevNode_Status(&status, &d.problem, node, 0) == CR_SUCCESS)
+        ULONG status{}, problem{};
+        d.statusKnown = CM_Get_DevNode_Status(&status, &problem, node, 0) == CR_SUCCESS;
+        if (d.statusKnown) {
             d.started = (status & DN_STARTED) != 0;
+            if (status & DN_HAS_PROBLEM)
+                d.problem = problem;
+        }
         result.push_back(std::move(d));
     }
     return result;
 }
 
-int recover(const wstring& id, bool cycle) {
-    if (id.empty() || id.find(L'"') != wstring::npos)
+int recover(const wstring& requested, bool cycle) {
+    if (requested.empty() || requested.find(L'"') != wstring::npos)
         return ERROR_INVALID_PARAMETER;
-    auto all = devices();
-    if (std::none_of(all.begin(), all.end(), [&](const Device& d) { return d.id == id; }))
+    const auto id = selectDevice(devices(), requested).id;
+    if (id.empty())
         return ERROR_NOT_FOUND;
     HANDLE lock = CreateMutexW(nullptr, TRUE, L"Local\\BravoDeck.Recovery");
     if (!lock || GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -174,7 +187,7 @@ int recover(const wstring& id, bool cycle) {
         result = ERROR_NOT_READY;
         Sleep(1000);
         for (int i = 0; i < 20; ++i) {
-            if (hasOutput(id)) {
+            if (outputState(id) == OutputState::active) {
                 result = ERROR_SUCCESS;
                 break;
             }
@@ -187,7 +200,7 @@ int recover(const wstring& id, bool cycle) {
 }
 
 int autoRestart(const wstring& id) {
-    if (!number(settings, L"AutoRecover") || preferred() != id || !unhealthy(id))
+    if (!number(settings, L"AutoRecover") || !sameDevice(preferred(), id) || !unhealthy(id))
         return 0;
     return recover(id, false);
 }
@@ -197,14 +210,14 @@ int checkAfterResume() {
     if (id.empty() || !number(settings, L"AutoRecover") || !unhealthy(id))
         return 0;
     Sleep(4000);
-    if (!number(settings, L"AutoRecover") || preferred() != id || !unhealthy(id))
+    if (!number(settings, L"AutoRecover") || !sameDevice(preferred(), id) || !unhealthy(id))
         return 0;
     HANDLE job = launch(L"--auto-restart \"" + id + L"\"", true);
     if (!job)
         return int(GetLastError());
-    DWORD code = ERROR_TIMEOUT;
-    if (WaitForSingleObject(job, 50000) == WAIT_OBJECT_0)
-        GetExitCodeProcess(job, &code);
+    DWORD code{};
+    if (WaitForSingleObject(job, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(job, &code))
+        code = GetLastError();
     CloseHandle(job);
     return int(code);
 }

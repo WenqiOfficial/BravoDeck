@@ -9,17 +9,27 @@
 namespace deck {
 using Microsoft::WRL::ComPtr;
 constexpr std::array rates{32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000};
-bool hasOutput(const wstring& device);
+enum class OutputState { active, inactive, missing, unknown };
+OutputState outputState(const wstring& device);
 struct Format {
     int rate{}, bits{}, channels{};
     bool operator==(const Format&) const = default;
 };
 
+// Only plain device data crosses the boundary between the probe and UI COM apartments.
+struct EndpointInfo {
+    wstring id;
+    std::vector<WAVEFORMATEXTENSIBLE> formats;
+};
+EndpointInfo probeEndpoint(const wstring& id, bool input);
+
 class Endpoint {
     ComPtr<IMMDevice> device;
     ComPtr<IAudioEndpointVolume> volume;
     ComPtr<IAudioMeterInformation> meter;
+    ComPtr<IAudioEndpointVolumeCallback> listener;
     UINT meterChannels{};
+    bool hardwareMeter{};
     std::vector<WAVEFORMATEXTENSIBLE> formats;
     wstring endpointId;
 
@@ -27,18 +37,24 @@ class Endpoint {
     Format format{};
     float gain{};
     bool muted{};
-    bool linked{true};
     UINT channels{};
     float levels[2]{};
     bool active() const { return device != nullptr; }
+    bool matches(const EndpointInfo& info) const { return active() && endpointId == info.id; }
     bool adjustable() const { return volume != nullptr; }
-    bool metered() const { return meter != nullptr; }
-    void connect(const wstring& id, bool input = false);
-    bool supports(int rate, int bits) const;
+    bool metered(bool direct) const { return meter && (!direct || hardwareMeter); }
+    Endpoint() = default;
+    Endpoint(const Endpoint&) = delete;
+    Endpoint& operator=(const Endpoint&) = delete;
+    ~Endpoint();
+    void bind(EndpointInfo info, IAudioEndpointVolumeCallback* callback = nullptr);
+    bool watching() const { return listener != nullptr; }
+    bool refreshVolume();
+    Format choice(int rate, int bits) const;
     HRESULT apply(int rate, int bits);
     bool refresh();
     bool setVolume(float scalar, int channel = -1);
     bool mute();
-    bool peaks(float* values);
+    HRESULT peaks(float* values);
 };
 } // namespace deck

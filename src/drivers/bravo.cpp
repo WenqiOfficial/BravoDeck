@@ -1,5 +1,6 @@
 #include "bravo.h"
 #include <algorithm>
+#include <atomic>
 
 namespace deck {
 namespace {
@@ -37,11 +38,57 @@ struct Mapping {
     }
 };
 
+struct Preference {
+    PCWSTR name;
+    DWORD desired;
+    DWORD previous{};
+    bool existed{}, written{};
+
+    bool write(HKEY key) {
+        if (!desired)
+            return true;
+        DWORD size = sizeof(previous);
+        auto result = RegGetValueW(key, nullptr, name, RRF_RT_REG_DWORD, nullptr, &previous, &size);
+        existed = result == ERROR_SUCCESS;
+        if (!existed && result != ERROR_FILE_NOT_FOUND)
+            return false;
+        if (existed && desired == previous)
+            return true;
+        written = RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&desired),
+                                 sizeof(desired)) == ERROR_SUCCESS;
+        return written;
+    }
+
+    bool matches(HKEY key) const {
+        if (!desired)
+            return true;
+        DWORD current{}, size = sizeof(current);
+        return RegGetValueW(key, nullptr, name, RRF_RT_REG_DWORD, nullptr, &current, &size) == ERROR_SUCCESS &&
+               current == desired;
+    }
+
+    bool undo(HKEY key) const {
+        if (!written)
+            return true;
+        if (!matches(key))
+            return false;
+        if (!existed)
+            return RegDeleteValueW(key, name) == ERROR_SUCCESS;
+        return RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&previous),
+                              sizeof(previous)) == ERROR_SUCCESS;
+    }
+};
+
 wstring driverPath() {
-    auto path = readString(HKEY_LOCAL_MACHINE, asioKey, L"Driver");
-    if (path.empty())
-        path = readString(HKEY_LOCAL_MACHINE, asioKey, L"Driver", RRF_SUBKEY_WOW6432KEY);
-    return path;
+    for (DWORD view : {DWORD(RRF_SUBKEY_WOW6464KEY), DWORD(RRF_SUBKEY_WOW6432KEY)}) {
+        const auto path = readString(HKEY_LOCAL_MACHINE, asioKey, L"Driver", view);
+        if (path.empty())
+            continue;
+        const auto attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return path;
+    }
+    return {};
 }
 } // namespace
 
@@ -51,39 +98,53 @@ bool Asio::allows(int depth) const {
            (!mask || (mask & (2u << (it - depths.begin()))));
 }
 
+wstring AsioStream::encoding() const {
+    return dsd ? L"DSD" + std::to_wstring(dsd) : wstring(L"PCM");
+}
+
+wstring AsioStream::bufferTime() const {
+    if (rate <= 0 || frames <= 0)
+        return L"—";
+    wchar_t text[32];
+    swprintf_s(text, L"%.1f ms", frames * 1000.0 / rate);
+    return text;
+}
+
 wstring Asio::summary() const {
     if (!installed)
         return L"未安装";
     if (state < 0)
         return L"状态不可用";
     constexpr const wchar_t* states[]{L"待机", L"已加载", L"已初始化", L"就绪", L"播放中"};
-    if (state != 4 || !rate)
+    if (!running() || stream.rate <= 0)
         return states[state];
-    wchar_t text[128];
-    const auto kind = dsd ? L"DSD" + std::to_wstring(dsd) : wstring(L"PCM");
-    swprintf_s(text, L"%s   %d Hz   %d bit   %.1f ms", kind.c_str(), rate, actualBits,
-               frames * 1000.0 / rate);
-    return text;
+    const auto depth = stream.actualBits > 0 ? std::to_wstring(stream.actualBits) + L" bit" : L"—";
+    return L"ASIO   " + stream.encoding() + L"   " + std::to_wstring(stream.rate) + L" Hz   " + depth +
+           L"   " + stream.bufferTime();
 }
 
-Asio readAsio() {
+Asio readAsio(const Asio* cached) {
     Asio info;
-    const auto path = driverPath();
-    info.installed = !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (cached)
+        info.installed = cached->installed;
+    else
+        info.installed = !driverPath().empty();
     if (!info.installed)
         return info;
-    info.bits = int(number(asioKey, L"BitsPerSample", 16));
-    info.delay = int(number(asioKey, L"BufferSize", 100) / 10);
-    info.mask = number(asioKey, L"SupporBitsPerSample");
     Mapping view(FILE_MAP_READ);
-    if (!view.handle && GetLastError() == ERROR_FILE_NOT_FOUND)
-        return info;
     if (!view.valid()) {
-        info.state = -1;
+        const bool idle = !view.handle && GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (idle && cached && cached->state == 0)
+            return *cached;
+        info.bits = int(number(asioKey, L"BitsPerSample", 16));
+        info.delay = int(number(asioKey, L"BufferSize", 100) / 10);
+        info.mask = number(asioKey, L"SupporBitsPerSample");
+        if (!idle)
+            info.state = -1;
         return info;
     }
     const DriverBlock b = *view.data;
-    if (b.state > 4) {
+    if (b.version != 0x20130107 || b.initialized != 1 || b.state > 4) {
         info.state = -1;
         return info;
     }
@@ -97,53 +158,81 @@ Asio readAsio() {
         info.device = name;
     }
     if (b.state == 4) {
-        info.frames = int(b.frames);
-        info.rate = int(b.rate);
-        info.actualBits = int(b.actualBits);
+        info.stream.frames = int(b.frames);
+        info.stream.rate = int(b.rate);
+        info.stream.actualBits = int(b.actualBits);
         if (b.dsd)
-            info.dsd = b.dsd512 ? 512 : b.dsd256 ? 256 : b.dsd128 ? 128 : 64;
+            info.stream.dsd = b.dsd512 ? 512 : b.dsd256 ? 256 : b.dsd128 ? 128 : 64;
     }
     return info;
 }
 
-bool setAsio(int depth, int delay) {
-    Asio before = readAsio();
-    if (!before.allows(depth) || std::find(buffers.begin(), buffers.end(), delay) == buffers.end())
-        return false;
+AsioResult setAsio(int depth, int delay) {
+    const auto before = readAsio();
+    if (before.state >= 3)
+        return AsioResult::busy;
+    if ((!depth && !delay) || !before.allows(depth ? depth : before.bits) ||
+        (delay && std::find(buffers.begin(), buffers.end(), delay) == buffers.end()))
+        return AsioResult::failed;
+
     Mapping view(FILE_MAP_READ | FILE_MAP_WRITE);
-    if (view.handle ? (!view.valid() || view.data->state >= 3) : GetLastError() != ERROR_FILE_NOT_FOUND)
-        return false;
+    if (view.handle ? !view.valid() : GetLastError() != ERROR_FILE_NOT_FOUND)
+        return AsioResult::failed;
+    auto* data = view.data;
+    if (!data && before.state != 0)
+        return AsioResult::conflict;
+    auto idle = [&] { return view.valid() && data->state == DWORD(before.state) && data->state < 3; };
+    if (data && (!idle() || data->bits != DWORD(before.bits) || data->buffer / 10 != DWORD(before.delay) ||
+                 data->bitMask != before.mask))
+        return AsioResult::conflict;
+    const DWORD oldBits = data ? data->bits : 0;
+    const DWORD oldBuffer = data ? data->buffer : 0;
 
     HKEY key{};
     if (RegCreateKeyExW(HKEY_CURRENT_USER, asioKey, 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr,
                         &key, nullptr) != ERROR_SUCCESS)
-        return false;
-    auto write = [key](const wchar_t* name, DWORD value) {
-        return RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value),
-                              sizeof(value)) == ERROR_SUCCESS;
+        return AsioResult::failed;
+    Preference bits{L"BitsPerSample", DWORD(depth)};
+    Preference buffer{L"BufferSize", DWORD(delay * 10)};
+    const bool stored = bits.write(key) && buffer.write(key);
+    bool changedBits = false, changedBuffer = false;
+    bool ok = stored;
+    // The driver has no transaction API. Compare the mapped field again before each write.
+    auto replace = [&](DWORD& field, DWORD expected, DWORD value) {
+        return idle() && std::atomic_ref<DWORD>(field).compare_exchange_strong(expected, value);
     };
-    DWORD previous{}, size = sizeof(previous);
-    bool hadDepth = RegGetValueW(key, nullptr, L"BitsPerSample", RRF_RT_REG_DWORD, nullptr, &previous,
-                                 &size) == ERROR_SUCCESS;
-    bool ok = write(L"BitsPerSample", depth);
-    if (ok && !write(L"BufferSize", delay * 10)) {
-        if (hadDepth)
-            write(L"BitsPerSample", previous);
-        else
-            RegDeleteValueW(key, L"BitsPerSample");
-        ok = false;
+    if (data && ok && depth && bits.desired != oldBits) {
+        changedBits = replace(data->bits, oldBits, bits.desired);
+        ok = changedBits;
+    }
+    if (data && ok && delay && buffer.desired != oldBuffer) {
+        changedBuffer = replace(data->buffer, oldBuffer, buffer.desired);
+        ok = changedBuffer;
+    }
+    if (ok) {
+        const auto after = readAsio();
+        ok = bits.matches(key) && buffer.matches(key) && after.installed && after.state == before.state &&
+             (!data || idle()) &&
+             (!depth || after.bits == depth) && (!delay || after.delay == delay);
+    }
+    auto result = AsioResult::saved;
+    if (!ok) {
+        if (changedBuffer)
+            replace(data->buffer, buffer.desired, oldBuffer);
+        if (changedBits)
+            replace(data->bits, bits.desired, oldBits);
+        bool reverted = buffer.undo(key);
+        reverted = bits.undo(key) && reverted;
+        result = stored || !reverted ? AsioResult::conflict : AsioResult::failed;
     }
     RegCloseKey(key);
-    if (ok && view.valid() && view.data->state < 3) {
-        view.data->bits = depth;
-        view.data->buffer = delay * 10;
-    }
-    const auto after = readAsio();
-    return ok && after.bits == depth && after.delay == delay;
+    return result;
 }
 
 wstring asioVersion() {
     auto path = driverPath();
+    if (path.empty())
+        return L"—";
     DWORD ignored{};
     DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
     std::vector<BYTE> data(size);

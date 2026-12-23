@@ -6,7 +6,7 @@
 
 [下载安装版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64-Setup.exe) · [下载便携版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64.zip) · [版本与校验值](https://github.com/WenqiOfficial/BravoDeck/releases/latest)
 
-![BravoDeck 显示 Fosi Audio SK02 的 Windows 192 kHz / 32 bit 与 ASIO 32 bit / 10 ms 偏好](docs/BravoDeck.png)
+![Fosi Audio SK02 正在通过 ASIO 播放 96.0 kHz、32 bit PCM，缓冲为 960 帧、10.0 ms。下方 Windows 共享设置为 352.8 kHz](docs/BravoDeck.png)
 
 ## 开始使用
 
@@ -18,17 +18,17 @@
 | --- | --- |
 | 切换输出或录音端点格式 | Windows 共享区域，显示设备支持的组合 |
 | 调节 Windows 音量、静音、左右联动 | 系统音量旋钮与声道页。SK02 机身音量同步暂不可用 |
-| 选择 ASIO 位深和 5 到 100 ms 缓冲 | ASIO 区域，释放音频流后设置 |
-| 查看实际 PCM / DSD 播放信息 | ASIO 工作时的底部状态栏 |
+| 选择 ASIO 位深和 5 到 100 ms 缓冲 | 「ASIO 偏好」区域，释放音频流后设置 |
+| 查看当前 ASIO 播放格式与缓冲 | SK02 直出时看左上数码屏，电平表翻面显示编码、缓冲帧数和时长 |
 | 快速切换低延迟、日常、稳定预设 | 设置页 |
 | 处理唤醒无声 | 设备恢复页，可重启所选声卡或重置 USB 端口 |
 | 登录与唤醒检查 | 设置页，默认关闭，实际重启需要管理员权限 |
 
 ## 兼容性与性能
 
-0.1.0 是首个公开预览。已在 SK02 上核对设备识别、共享格式、可选档位和原厂 ASIO 待机设置。实际格式写入、DSD 播放、驱动安装及设备恢复仍需更多真机验证。USB 重置请求 Windows 重新枚举设备，物理供电行为取决于硬件。更多信息见[兼容性记录](docs/hardware.md)。
+0.1.0 是首个公开预览。上图与功能表对应当前主分支，正式下载版可能尚未包含这些更新。已在 SK02 上核对共享格式、ASIO 播放读数，以及重启和 USB 重置后的输出端点。USB 重置请求 Windows 重新枚举设备，物理供电行为取决于硬件。更多信息见[兼容性记录](docs/hardware.md)。
 
-程序使用原生 Win32 和 GDI。收起窗口后面板进程退出，托盘进程按事件唤醒。开发机单次测量中，单独启动托盘时私有提交约 1.63 MiB，工作集约 10.93 MiB。内存随系统环境变化。驱动和播放软件仍负责实际音频传输。
+程序使用原生 Win32 和 GDI。收起窗口后面板进程退出，有安装或恢复任务时等任务完成后退出。托盘进程按事件唤醒。开发机单次测量中，单独启动托盘时私有提交约 1.63 MiB，工作集约 10.93 MiB。内存随系统环境变化。驱动和播放软件仍负责实际音频传输。
 
 ## 编译
 
@@ -36,11 +36,10 @@
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release --parallel
 ./scripts/package.ps1
 ```
 
-程序位于 `build/Release`。打包脚本首次运行时下载并校验固定版本的 Inno Setup 工具包，在 `dist` 生成安装程序、便携 ZIP 和 SHA-256 校验文件。
+打包脚本会先编译 `build/Release/BravoDeck.exe`，首次运行时下载并校验固定版本的 Inno Setup 工具包，在 `dist` 生成安装程序、便携 ZIP 和 SHA-256 校验文件。可用 `-BuildDir` 指向本项目的其他 CMake 构建目录，用 `-OutputDir` 单独存放测试包。
 
 [架构与交互](docs/architecture.md) · [维护和发布](docs/maintenance.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [版本历史](CHANGELOG.md)
 

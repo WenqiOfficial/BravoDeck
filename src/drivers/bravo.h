@@ -5,22 +5,32 @@
 namespace deck {
 constexpr std::array buffers{5, 7, 10, 15, 20, 30, 50, 100};
 constexpr std::array depths{16, 24, 32};
+struct AsioStream {
+    int rate{};
+    int actualBits{};
+    int frames{};
+    int dsd{};
+    bool operator==(const AsioStream&) const = default;
+    wstring encoding() const;
+    wstring bufferTime() const;
+};
+
 struct Asio {
     bool installed{};
     int state{};
     int bits{};
     int delay{};
     DWORD mask{};
-    int rate{};
-    int actualBits{};
-    int frames{};
-    int dsd{};
+    AsioStream stream;
     wstring device;
     bool operator==(const Asio&) const = default;
+    bool running() const { return state == 4; }
     bool allows(int depth) const;
     wstring summary() const;
 };
-Asio readAsio();
-bool setAsio(int depth, int delay);
+Asio readAsio(const Asio* cached = nullptr);
+enum class AsioResult { saved, busy, failed, conflict };
+// Zero leaves that preference untouched, including non-standard vendor defaults.
+AsioResult setAsio(int depth, int delay);
 wstring asioVersion();
 } // namespace deck

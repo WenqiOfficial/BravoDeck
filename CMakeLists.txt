@@ -21,3 +21,9 @@ set_target_properties(BravoDeck PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<
 target_compile_options(BravoDeck PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Gy;/Gw>")
 target_link_options(BravoDeck PRIVATE /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/resources/app.manifest)
 target_link_libraries(BravoDeck PRIVATE ole32 uuid shell32 advapi32 cfgmgr32 msimg32 windowscodecs version)
+
+enable_testing()
+add_executable(device_selection_tests EXCLUDE_FROM_ALL tests/device_selection.cpp)
+target_include_directories(device_selection_tests PRIVATE src)
+target_compile_features(device_selection_tests PRIVATE cxx_std_20)
+add_test(NAME device_selection COMMAND device_selection_tests)

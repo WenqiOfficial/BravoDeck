@@ -1,14 +1,41 @@
 #include "panel.h"
 #include <algorithm>
+#include <audioclient.h>
+#include <atomic>
+#include <thread>
 #include <cmath>
 #include <dbt.h>
 #include <windowsx.h>
 
 namespace deck {
+struct DeviceScan {
+    std::atomic<bool> ready{};
+    std::vector<Device> hardware;
+    Device selected;
+    EndpointInfo output, input;
+    wstring version;
+    HRESULT result{};
+
+    void probe(const wstring& wanted) {
+        result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (FAILED(result))
+            return;
+        hardware = devices();
+        selected = selectDevice(hardware, wanted);
+        if (!selected.id.empty()) {
+            output = probeEndpoint(selected.id, false);
+            input = probeEndpoint(selected.id, true);
+        }
+        version = asioVersion();
+        CoUninitialize();
+    }
+};
+
 namespace {
 constexpr UINT_PTR monitorTimer = 1, meterTimer = 2, motionTimer = 3, scanTimer = 4, noticeTimer = 5,
-                   processTimer = 6;
+                   processTimer = 6, flipTimer = 7;
 constexpr UINT refreshHardware = WM_APP + 12;
+constexpr UINT volumeChanged = WM_APP + 13, scanReady = WM_APP + 14;
 int logical(int n, UINT dpi) {
     return MulDiv(n, 96, int(dpi));
 }
@@ -16,7 +43,13 @@ int pixels(int n, UINT dpi) {
     return MulDiv(n, int(dpi), 96);
 }
 
-class Notifications final : public IMMNotificationClient {
+bool motionDisabled() {
+    BOOL motion = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
+    return !motion;
+}
+
+class Notifications final : public IMMNotificationClient, public IAudioEndpointVolumeCallback {
     LONG refs{1};
     HWND window;
     HRESULT changed() const {
@@ -30,9 +63,12 @@ class Notifications final : public IMMNotificationClient {
         if (!out)
             return E_POINTER;
         *out = nullptr;
-        if (id != __uuidof(IMMNotificationClient) && id != IID_IUnknown)
+        if (id == __uuidof(IAudioEndpointVolumeCallback))
+            *out = static_cast<IAudioEndpointVolumeCallback*>(this);
+        else if (id == __uuidof(IMMNotificationClient) || id == IID_IUnknown)
+            *out = static_cast<IMMNotificationClient*>(this);
+        else
             return E_NOINTERFACE;
-        *out = static_cast<IMMNotificationClient*>(this);
         AddRef();
         return S_OK;
     }
@@ -44,10 +80,16 @@ class Notifications final : public IMMNotificationClient {
         return n;
     }
     HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return changed(); }
+    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) override {
+        PostMessageW(window, volumeChanged, 0, 0);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return changed(); }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return changed(); }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY key) override {
+        return IsEqualPropertyKey(key, PKEY_AudioEngine_DeviceFormat) ? changed() : S_OK;
+    }
 };
 
 LRESULT CALLBACK dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -75,47 +117,108 @@ wstring codeText(DWORD code) {
 }
 } // namespace
 
+RECT scaled(RECT area, UINT dpi) {
+    return {pixels(area.left, dpi), pixels(area.top, dpi), pixels(area.right, dpi), pixels(area.bottom, dpi)};
+}
+
+void MeterFlip::advance(Clock::time_point now) {
+    constexpr double durationMs = 280.;
+    const std::chrono::duration<double, std::milli> elapsed = now - last;
+    last = now;
+    phase = std::clamp(phase + (details ? 1. : -1.) * elapsed.count() / durationMs, 0., 1.);
+}
+
 void Panel::scan(const wstring& device) {
-    auto wanted = device.empty() ? preferred() : device;
-    hardware = devices();
-    selected = {};
-    auto found = std::find_if(hardware.begin(), hardware.end(), [&](auto& d) { return d.id == wanted; });
-    if (found != hardware.end())
-        selected = *found;
-    else if (!hardware.empty() &&
-             (wanted.empty() || (hardware.size() == 1 && !process && !number(settings, L"AutoRecover"))))
-        selected = hardware.front();
+    if (!device.empty())
+        requested = device;
+    if (pending) {
+        rescan = true;
+        return;
+    }
+    pending = std::make_shared<DeviceScan>();
+    auto wanted = requested.empty() ? preferred() : requested;
+    try {
+        std::thread([work = pending, hwnd = window, wanted = std::move(wanted)] {
+            work->probe(wanted);
+            work->ready = true;
+            PostMessageW(hwnd, scanReady, 0, 0);
+        }).detach();
+    } catch (const std::system_error&) {
+        pending.reset();
+        requested.clear();
+        notify(L"无法启动设备扫描", true);
+    }
+}
+
+void Panel::retryScan() {
+    // A dead endpoint can keep failing long after the first rescan.
+    const auto now = GetTickCount64();
+    if (!pending && now >= retryAfter) {
+        retryAfter = now + 7000;
+        SetTimer(window, scanTimer, 400, nullptr);
+    }
+}
+
+void Panel::finishScan() {
+    if (!pending || !pending->ready)
+        return;
+    auto result = std::move(pending);
+    if (rescan) {
+        rescan = false;
+        scan();
+        return;
+    }
+    auto device = std::move(requested);
+    requested.clear();
+    if (FAILED(result->result)) {
+        notify(L"音频服务初始化失败", true);
+        return;
+    }
+    hardware = std::move(result->hardware);
+    auto& next = result->selected;
+    const bool switched = !sameDevice(selected.id, next.id);
+    if (switched && (page == Page::recovery || page == Page::levels))
+        change(Page::mixer);
+    selected = std::move(next);
     if (!device.empty()) {
-        if (device == selected.id) {
-            if (!save(L"Device", device))
+        if (sameDevice(device, selected.id)) {
+            if (!save(L"Device", selected.id))
                 notify(L"设备选择保存失败", true);
         } else
             notify(L"所选设备已断开", true);
     }
     listOffset = std::clamp(listOffset, 0, std::max(0, int(hardware.size()) - 6));
-    Endpoint recording;
-    recording.connect(selected.id, true);
-    capture = recording.active();
-    input = input && capture;
-    if (input)
-        audio = std::move(recording);
-    else
-        audio.connect(selected.id);
+    capture = !result->input.id.empty();
+    const bool previousInput = input;
+    input = wantInput && capture;
+    wantInput = input;
+    outputActive = !result->output.id.empty();
+    auto& info = input ? result->input : result->output;
+    const bool sameEndpoint = !switched && previousInput == input && audio.matches(info);
+    const bool expected = !info.id.empty();
+    audio.bind(std::move(info), volumeCallback.Get());
+    if (expected && !audio.active())
+        retryScan();
+    if (!input)
+        outputActive = audio.active();
     knob = audio.gain;
     asio = readAsio();
-    version = asioVersion();
+    version = std::move(result->version);
+    lastRefresh = GetTickCount64();
     startup = autoStart();
     automatic = number(settings, L"AutoRecover") != 0;
     if (page == Page::levels && audio.channels < 2)
         change(Page::mixer);
-    for (int i = 0; i < 2; ++i)
-        meter[i] = peak[i] = 0;
-    if (device.empty() && !selected.id.empty() && wanted != selected.id)
+    if (device.empty() && !selected.id.empty() && preferred().empty())
         save(L"Device", selected.id);
-    hover = pressed = focus = -1;
-    if (GetCapture() == window)
-        ReleaseCapture();
-    SetTimer(window, meterTimer, 100, nullptr);
+    // Device rows use indices, which may now refer to different instances.
+    controls.clear();
+    if (!sameEndpoint || !audio.active() || page == Page::selectDevice) {
+        hover = pressed = focus = {};
+        if (GetCapture() == window)
+            ReleaseCapture();
+    }
+    resetMeter(sameEndpoint && meterFailed);
     InvalidateRect(window, nullptr, FALSE);
 }
 
@@ -139,15 +242,13 @@ void Panel::notify(const wstring& text, bool failed) {
 
 void Panel::change(Page target) {
     page = target;
-    hover = pressed = focus = -1;
+    controls.clear();
+    hover = pressed = focus = {};
     pageStart = GetTickCount64();
     if (!process)
         message.clear();
     error = false;
-    if (page == Page::mixer)
-        SetTimer(window, meterTimer, 100, nullptr);
-    else
-        KillTimer(window, meterTimer);
+    resetMeter();
     if (target == Page::settings) {
         startup = autoStart();
         automatic = number(settings, L"AutoRecover") != 0;
@@ -156,7 +257,7 @@ void Panel::change(Page target) {
 }
 
 void Panel::gain(float value, int c) {
-    if (c >= 0 && audio.linked) {
+    if (c >= 0 && linked) {
         float old = audio.levels[c];
         if (!audio.setVolume(value, c) || !audio.setVolume(value, 1 - c)) {
             audio.setVolume(old, c);
@@ -164,7 +265,7 @@ void Panel::gain(float value, int c) {
         }
     } else if (!audio.setVolume(value, c))
         notify(L"无法调整音量", true);
-    if (pressed >= 0 || reducedMotion)
+    if (pressed || reducedMotion)
         knob = audio.gain;
     animate();
 }
@@ -177,7 +278,7 @@ void Panel::command(Control c) {
     switch (a) {
     case Action::close:
     case Action::minimize:
-        DestroyWindow(window);
+        SendMessageW(window, WM_CLOSE, 0, 0);
         return;
     case Action::exit:
         if (auto tray = FindWindowW(trayClass, nullptr))
@@ -195,46 +296,62 @@ void Panel::command(Control c) {
         change(page == Page::selectDevice ? Page::mixer : Page::selectDevice);
         break;
     case Action::device: {
-        if (v >= int(hardware.size()))
+        if (v < 0 || v >= int(hardware.size()) || process)
             break;
         auto id = hardware[v].id;
-        input = false;
+        wantInput = false;
+        if (!sameDevice(id, selected.id)) {
+            selected = {};
+            audio.bind({});
+            capture = outputActive = false;
+        }
         change(Page::mixer);
         scan(id);
         break;
     }
     case Action::input:
     case Action::output:
-        input = a == Action::input;
-        audio.connect(selected.id, input);
-        knob = audio.gain;
+        wantInput = a == Action::input;
+        if (wantInput != input)
+            scan();
         break;
     case Action::rate:
     case Action::bit: {
         auto fmt = audio.format;
-        int rate = a == Action::rate ? v : fmt.rate;
-        int bits = a == Action::bit ? v : fmt.bits;
-        if (rate == fmt.rate && bits == fmt.bits)
+        auto target = a == Action::rate ? audio.choice(v, 0) : audio.choice(0, v);
+        if (!target.rate || target == fmt)
             break;
-        auto hr = audio.apply(rate, bits);
+        auto hr = audio.apply(target.rate, target.bits);
         if (FAILED(hr))
             notify(L"格式切换失败，请检查占用或打开系统声音" + codeText(hr), true);
         else if (hr == S_FALSE)
             notify(L"已提交，等待 Windows 更新格式");
+        else if (target.rate != fmt.rate && target.bits != fmt.bits)
+            notify(L"已匹配 " + std::to_wstring(target.rate) + L" Hz · " + std::to_wstring(target.bits) + L" bit");
         SetTimer(window, scanTimer, 500, nullptr);
         break;
     }
     case Action::asioBit:
     case Action::buffer:
     case Action::preset: {
-        int bits = a == Action::asioBit ? v : asio.bits;
+        int bits = a == Action::asioBit ? v : 0;
         if (a == Action::preset)
             bits = v == 5 ? 24 : 32;
-        if (!setAsio(bits, a == Action::asioBit ? asio.delay : v))
-            notify(L"设置未生效，请停止 ASIO 播放后重试", true);
-        else
+        switch (setAsio(bits, a == Action::asioBit ? 0 : v)) {
+        case AsioResult::busy:
+            notify(L"请先释放 ASIO 音频流", true);
+            break;
+        case AsioResult::conflict:
+            notify(L"ASIO 状态已变化，请核对位深和缓冲", true);
+            break;
+        case AsioResult::failed:
+            notify(L"ASIO 偏好保存失败", true);
+            break;
+        case AsioResult::saved:
             notify(L"已保存，下一次启动 ASIO 音频流时生效");
-        asio = readAsio();
+            break;
+        }
+        refresh(true);
         break;
     }
     case Action::mute:
@@ -245,7 +362,7 @@ void Panel::command(Control c) {
         change(Page::levels);
         break;
     case Action::link:
-        audio.linked = !audio.linked;
+        linked = !linked;
         break;
     case Action::recovery:
         change(Page::recovery);
@@ -258,6 +375,7 @@ void Panel::command(Control c) {
             process = launch(args, true, window);
             if (process) {
                 job = cycle ? Job::cycle : Job::restart;
+                jobStarted = GetTickCount64();
                 SetTimer(window, processTimer, 350, nullptr);
                 notify(L"正在等待声卡重新连接…");
             } else
@@ -305,13 +423,29 @@ void Panel::command(Control c) {
 }
 
 void Panel::pollJob() {
-    if (!process || WaitForSingleObject(process, 0) != WAIT_OBJECT_0)
+    if (!process)
         return;
+    auto wait = WaitForSingleObject(process, 0);
+    if (wait == WAIT_TIMEOUT) {
+        if (jobStarted && GetTickCount64() - jobStarted > 30000) {
+            jobStarted = 0;
+            notify(L"设备恢复仍在运行，请等待操作结束");
+        }
+        return;
+    }
     DWORD code{};
-    GetExitCodeProcess(process, &code);
+    if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process, &code))
+        code = GetLastError();
     CloseHandle(process);
     process = nullptr;
     KillTimer(window, processTimer);
+    jobStarted = 0;
+    if (hidden) {
+        if (auto tray = FindWindowW(trayClass, nullptr))
+            PostMessageW(tray, jobFinished, code, 0);
+        DestroyWindow(window);
+        return;
+    }
     if (!code)
         notify(job == Job::install ? L"安装完成" : L"声卡输出端点已就绪");
     else if (code == ERROR_CANCELLED || code == 1602)
@@ -328,22 +462,82 @@ void Panel::pollJob() {
     scan();
 }
 
-void Panel::refresh() {
-    auto next = readAsio();
-    bool changed = audio.refresh();
+void Panel::refresh(bool force) {
+    const auto now = GetTickCount64();
+    const bool reconcile = force || now - lastRefresh >= 7000;
+    auto next = readAsio(reconcile ? nullptr : &asio);
+    bool changed = false;
+    if (reconcile) {
+        lastRefresh = now;
+        auto old = audio.format;
+        changed = audio.refresh();
+        if (old != audio.format)
+            scan();
+    } else if (!audio.watching())
+        changed = audio.refreshVolume();
     if (next != asio || changed) {
+        const bool streamChanged = asio.running() != next.running() || asio.stream != next.stream;
         asio = std::move(next);
-        animate();
+        if (streamChanged)
+            resetMeter();
+        if (knob != audio.gain)
+            animate();
+        else
+            InvalidateRect(window, nullptr, FALSE);
     }
 }
 
-void Panel::tickMeter() {
-    if (page != Page::mixer || !audio.metered()) {
+bool Panel::asioOutput() const {
+    // BRAVO-HD reports a driver-wide stream, without a USB instance ID.
+    return asio.running() && !input && selected.bravoDriver &&
+           std::count_if(hardware.begin(), hardware.end(), [](const Device& d) { return d.bravoDriver; }) == 1;
+}
+
+void Panel::resetMeter(bool failed) {
+    meterFailed = failed;
+    const bool direct = asioOutput();
+    const bool available = audio.metered(direct);
+    flip.details = direct && (!available || failed);
+    if (flip.details) {
+        flip.stream = asio.stream;
+    } else {
+        for (int i = 0; i < 2; ++i) {
+            meter[i] = peak[i] = 0;
+            hold[i] = 0;
+        }
+    }
+    const bool canFlip = page == Page::mixer && !reducedMotion && (flip.details || showMeter());
+    if (canFlip && flip.moving() && SetTimer(window, flipTimer, 15, nullptr)) {
+        flip.last = MeterFlip::Clock::now();
+    } else {
+        KillTimer(window, flipTimer);
+        flip.phase = double(flip.details);
+    }
+    if (page == Page::mixer && available)
+        SetTimer(window, meterTimer, failed ? 700 : 100, nullptr);
+    else
         KillTimer(window, meterTimer);
+}
+
+void Panel::tickMeter() {
+    if (page != Page::mixer || !audio.metered(asioOutput()))
+        return;
+    float sample[2]{};
+    auto hr = audio.peaks(sample);
+    if (FAILED(hr)) {
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED ||
+            hr == E_INVALIDARG || hr == RPC_E_DISCONNECTED)
+            retryScan();
+        if (!meterFailed) {
+            resetMeter(true);
+            InvalidateRect(window, nullptr, FALSE);
+        }
         return;
     }
-    float sample[2]{};
-    audio.peaks(sample);
+    if (meterFailed) {
+        resetMeter();
+        InvalidateRect(window, nullptr, FALSE);
+    }
     bool changed = false, moving = false;
     auto now = GetTickCount64();
     for (int i = 0; i < 2; ++i) {
@@ -361,18 +555,18 @@ void Panel::tickMeter() {
             std::round(high * 45) != std::round(peak[i] * 45))
             changed = true;
     }
-    if (changed) {
-        RECT r{pixels(55, dpi), pixels(174, dpi), pixels(374, dpi), pixels(207, dpi)};
+    if (changed && !flip.moving()) {
+        RECT r = scaled(meterBars, dpi);
         InvalidateRect(window, &r, FALSE);
     }
     SetTimer(window, meterTimer, moving ? 33 : 125, nullptr);
 }
 
-int Panel::hit(int x, int y) const {
-    for (int i = 0; i < int(controls.size()); ++i)
-        if (controls[i].enabled && PtInRect(&controls[i].rect, {x, y}))
-            return i;
-    return -1;
+Control Panel::hit(int x, int y) const {
+    for (const auto& control : controls)
+        if (control.enabled && PtInRect(&control.rect, {x, y}))
+            return control;
+    return {};
 }
 
 LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
@@ -380,9 +574,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         dpi = GetDpiForWindow(window);
-        BOOL motion = TRUE;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
-        reducedMotion = !motion;
+        reducedMotion = motionDisabled();
+        asio = readAsio();
         SetTimer(window, monitorTimer, 700, nullptr);
         scan();
         return 0;
@@ -396,7 +589,45 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
         return TRUE;
+    case WM_CLOSE:
+        if (!process) {
+            DestroyWindow(window);
+            return 0;
+        }
+        hidden = true;
+        ShowWindow(window, SW_HIDE);
+        for (auto id : {monitorTimer, meterTimer, motionTimer, flipTimer, scanTimer})
+            KillTimer(window, id);
+        pending.reset();
+        rescan = false;
+        audio.bind({});
+        paintCache.clear();
+        dialBitmap = {};
+        return 0;
+    case WM_WINDOWPOSCHANGED:
+        if (hidden && (reinterpret_cast<WINDOWPOS*>(lp)->flags & SWP_SHOWWINDOW)) {
+            hidden = false;
+            SetTimer(window, monitorTimer, 700, nullptr);
+            scan();
+        }
+        break;
+    case WM_SETTINGCHANGE:
+        if (wp == SPI_SETCLIENTAREAANIMATION) {
+            reducedMotion = motionDisabled();
+            if (reducedMotion) {
+                KillTimer(window, motionTimer);
+                knob = audio.gain;
+                resetMeter(meterFailed);
+                InvalidateRect(window, nullptr, FALSE);
+            }
+        }
+        break;
+    case WM_DISPLAYCHANGE:
+        paintCache.clear();
+        InvalidateRect(window, nullptr, FALSE);
+        break;
     case WM_DPICHANGED: {
+        paintCache.clear();
         dpi = HIWORD(wp);
         auto r = reinterpret_cast<RECT*>(lp);
         SetWindowPos(window, nullptr, r->left, r->top, pixels(width, dpi), pixels(height, dpi),
@@ -405,6 +636,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
+        if (hidden && wp != processTimer)
+            return 0;
         switch (wp) {
         case monitorTimer:
             refresh();
@@ -412,6 +645,16 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case meterTimer:
             tickMeter();
             break;
+        case flipTimer: {
+            if (!flip.moving())
+                break;
+            flip.advance(MeterFlip::Clock::now());
+            if (!flip.moving())
+                KillTimer(window, flipTimer);
+            RECT area = scaled(meterStrip, dpi);
+            InvalidateRect(window, &area, FALSE);
+            break;
+        }
         case processTimer:
             pollJob();
             break;
@@ -436,15 +679,24 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_POWERBROADCAST:
-        if (wp == PBT_APMRESUMEAUTOMATIC)
+        if (!hidden && wp == PBT_APMRESUMEAUTOMATIC)
             SetTimer(window, scanTimer, 1800, nullptr);
         return TRUE;
     case WM_DEVICECHANGE:
-        if (wp == DBT_DEVNODES_CHANGED)
+        if (!hidden && wp == DBT_DEVNODES_CHANGED)
             SetTimer(window, scanTimer, 800, nullptr);
         return TRUE;
     case refreshHardware:
-        SetTimer(window, scanTimer, 400, nullptr);
+        if (!hidden)
+            SetTimer(window, scanTimer, 400, nullptr);
+        return 0;
+    case scanReady:
+        if (!hidden)
+            finishScan();
+        return 0;
+    case volumeChanged:
+        if (!hidden && audio.refreshVolume())
+            animate();
         return 0;
     case showSetup:
         change(Page::settings);
@@ -457,8 +709,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             TrackMouseEvent(&track);
             animate();
         }
-        if (pressed >= 0 && pressed < int(controls.size())) {
-            auto a = controls[pressed].action;
+        if (pressed) {
+            auto a = pressed.action;
             if (a == Action::knob)
                 gain(startGain + float(startY - y) / 180);
             else if (dragAction(a))
@@ -468,18 +720,18 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            SetCursor(LoadCursorW(nullptr, hover >= 0 ? IDC_HAND : IDC_ARROW));
+            SetCursor(LoadCursorW(nullptr, hover ? IDC_HAND : IDC_ARROW));
             return TRUE;
         }
         break;
     case WM_MOUSELEAVE:
-        hover = -1;
+        hover = {};
         animate();
         return 0;
     case WM_LBUTTONDOWN:
-        focus = -1;
+        focus = {};
         pressed = hit(x, y);
-        if (pressed < 0) {
+        if (!pressed) {
             if (y < 48)
                 SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
             return 0;
@@ -487,23 +739,23 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         SetCapture(window);
         startY = y;
         startGain = audio.gain;
-        if (auto a = controls[pressed].action; a == Action::left || a == Action::right)
+        if (auto a = pressed.action; a == Action::left || a == Action::right)
             gain(float(x - 77) / 384, channel(a));
         animate();
         return 0;
     case WM_LBUTTONUP: {
-        int id = pressed;
-        pressed = -1;
+        auto down = pressed;
+        pressed = {};
         if (GetCapture() == window)
             ReleaseCapture();
-        if (id >= 0 && id == hit(x, y))
-            command(controls[id]);
+        if (down && down == hit(x, y))
+            command(down);
         else
             animate();
         return 0;
     }
     case WM_CAPTURECHANGED:
-        pressed = -1;
+        pressed = {};
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     case WM_MOUSEWHEEL: {
@@ -511,8 +763,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (page == Page::selectDevice) {
             listOffset = std::clamp(listOffset - step, 0, std::max(0, int(hardware.size()) - 6));
             InvalidateRect(window, nullptr, FALSE);
-        } else if (hover >= 0 && hover < int(controls.size()) && dragAction(controls[hover].action)) {
-            auto c = channel(controls[hover].action);
+        } else if (hover && dragAction(hover.action)) {
+            auto c = channel(hover.action);
             gain((c < 0 ? audio.gain : audio.levels[c]) + step * .01f, c);
         }
         return 0;
@@ -520,29 +772,38 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) {
             if (page == Page::mixer)
-                DestroyWindow(window);
+                SendMessageW(window, WM_CLOSE, 0, 0);
             else
                 change(Page::mixer);
-        } else if (wp == VK_TAB && !controls.empty()) {
-            int delta = GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
-            int count = int(controls.size());
-            do {
-                focus = (focus + delta + count) % count;
-            } while (!controls[focus].enabled);
-            InvalidateRect(window, nullptr, FALSE);
-        } else if (focus >= 0 && focus < int(controls.size())) {
-            auto c = controls[focus];
-            if (wp == VK_SPACE || wp == VK_RETURN)
-                command(c);
-            if (dragAction(c.action) && wp >= VK_LEFT && wp <= VK_DOWN) {
-                int target = channel(c.action);
-                gain((target < 0 ? audio.gain : audio.levels[target]) +
-                         ((wp == VK_UP || wp == VK_RIGHT) ? .01f : -.01f),
-                     target);
+        } else {
+            auto it = std::find(controls.begin(), controls.end(), focus);
+            if (wp == VK_TAB && !controls.empty()) {
+                const bool reverse = GetKeyState(VK_SHIFT) < 0;
+                for (size_t i = 0; i < controls.size(); ++i) {
+                    if (reverse)
+                        it = (it == controls.begin() ? controls.end() : it) - 1;
+                    else
+                        it = it == controls.end() || it + 1 == controls.end() ? controls.begin() : it + 1;
+                    if (it->enabled) {
+                        focus = *it;
+                        break;
+                    }
+                }
+                InvalidateRect(window, nullptr, FALSE);
+            } else if (it != controls.end() && it->enabled) {
+                if (wp == VK_SPACE || wp == VK_RETURN)
+                    command(*it);
+                else if (dragAction(it->action) && wp >= VK_LEFT && wp <= VK_DOWN) {
+                    int target = channel(it->action);
+                    gain((target < 0 ? audio.gain : audio.levels[target]) +
+                             ((wp == VK_UP || wp == VK_RIGHT) ? .01f : -.01f),
+                         target);
+                }
             }
         }
         return 0;
     case WM_DESTROY:
+        audio.bind({});
         if (process)
             CloseHandle(process);
         PostQuitMessage(0);
@@ -578,6 +839,7 @@ int runPanel(bool setup) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<Notifications> watcher;
     watcher.Attach(new Notifications(hwnd));
+    panel.volumeCallback = watcher;
     if (SUCCEEDED(
             CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
         enumerator->RegisterEndpointNotificationCallback(watcher.Get());
