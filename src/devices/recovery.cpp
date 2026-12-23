@@ -116,7 +116,7 @@ int restart(const wstring& id) {
 
 bool unhealthy(const wstring& id) {
     for (const auto& item : devices()) {
-        if (item.id != id || !item.statusKnown || item.problem == CM_PROB_DISABLED ||
+        if (!sameDevice(item.id, id) || !item.statusKnown || item.problem == CM_PROB_DISABLED ||
             item.problem == CM_PROB_HARDWARE_DISABLED)
             continue;
         if (readAsio().state != 0)
@@ -171,15 +171,15 @@ Device selectDevice(const std::vector<Device>& available, const wstring& wanted)
     if (wanted.empty())
         return available.size() == 1 ? available.front() : Device{};
     auto found = std::find_if(available.begin(), available.end(),
-                              [&](const Device& d) { return d.id == wanted; });
+                              [&](const Device& d) { return sameDevice(d.id, wanted); });
     return found != available.end() ? *found : Device{};
 }
 
-int recover(const wstring& id, bool cycle) {
-    if (id.empty() || id.find(L'"') != wstring::npos)
+int recover(const wstring& requested, bool cycle) {
+    if (requested.empty() || requested.find(L'"') != wstring::npos)
         return ERROR_INVALID_PARAMETER;
-    auto all = devices();
-    if (std::none_of(all.begin(), all.end(), [&](const Device& d) { return d.id == id; }))
+    const auto id = selectDevice(devices(), requested).id;
+    if (id.empty())
         return ERROR_NOT_FOUND;
     HANDLE lock = CreateMutexW(nullptr, TRUE, L"Local\\BravoDeck.Recovery");
     if (!lock || GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -209,7 +209,7 @@ int recover(const wstring& id, bool cycle) {
 }
 
 int autoRestart(const wstring& id) {
-    if (!number(settings, L"AutoRecover") || preferred() != id || !unhealthy(id))
+    if (!number(settings, L"AutoRecover") || !sameDevice(preferred(), id) || !unhealthy(id))
         return 0;
     return recover(id, false);
 }
@@ -219,7 +219,7 @@ int checkAfterResume() {
     if (id.empty() || !number(settings, L"AutoRecover") || !unhealthy(id))
         return 0;
     Sleep(4000);
-    if (!number(settings, L"AutoRecover") || preferred() != id || !unhealthy(id))
+    if (!number(settings, L"AutoRecover") || !sameDevice(preferred(), id) || !unhealthy(id))
         return 0;
     HANDLE job = launch(L"--auto-restart \"" + id + L"\"", true);
     if (!job)

@@ -176,13 +176,13 @@ void Panel::finishScan() {
     }
     hardware = std::move(result->hardware);
     auto& next = result->selected;
-    const bool switched = selected.id != next.id;
+    const bool switched = !sameDevice(selected.id, next.id);
     if (switched && (page == Page::recovery || page == Page::levels))
         change(Page::mixer);
     selected = std::move(next);
     if (!device.empty()) {
-        if (device == selected.id) {
-            if (!save(L"Device", device))
+        if (sameDevice(device, selected.id)) {
+            if (!save(L"Device", selected.id))
                 notify(L"设备选择保存失败", true);
         } else
             notify(L"所选设备已断开", true);
@@ -300,7 +300,7 @@ void Panel::command(Control c) {
             break;
         auto id = hardware[v].id;
         wantInput = false;
-        if (id != selected.id) {
+        if (!sameDevice(id, selected.id)) {
             selected = {};
             audio.bind({});
             capture = outputActive = false;

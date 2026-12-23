@@ -1,6 +1,10 @@
 #pragma once
 #include "app/platform.h"
 namespace deck {
+inline bool sameDevice(const wstring& a, const wstring& b) {
+    return CompareStringOrdinal(a.data(), int(a.size()), b.data(), int(b.size()), TRUE) == CSTR_EQUAL;
+}
+
 struct Device {
     wstring id, name, version;
     ULONG problem{};
