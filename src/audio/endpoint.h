@@ -16,10 +16,18 @@ struct Format {
     bool operator==(const Format&) const = default;
 };
 
+// Only plain device data crosses the boundary between the probe and UI COM apartments.
+struct EndpointInfo {
+    wstring id;
+    std::vector<WAVEFORMATEXTENSIBLE> formats;
+};
+EndpointInfo probeEndpoint(const wstring& id, bool input);
+
 class Endpoint {
     ComPtr<IMMDevice> device;
     ComPtr<IAudioEndpointVolume> volume;
     ComPtr<IAudioMeterInformation> meter;
+    ComPtr<IAudioEndpointVolumeCallback> listener;
     UINT meterChannels{};
     bool hardwareMeter{};
     std::vector<WAVEFORMATEXTENSIBLE> formats;
@@ -32,9 +40,16 @@ class Endpoint {
     UINT channels{};
     float levels[2]{};
     bool active() const { return device != nullptr; }
+    bool matches(const EndpointInfo& info) const { return active() && endpointId == info.id; }
     bool adjustable() const { return volume != nullptr; }
     bool metered(bool direct) const { return meter && (!direct || hardwareMeter); }
-    void connect(const wstring& id, bool input = false);
+    Endpoint() = default;
+    Endpoint(const Endpoint&) = delete;
+    Endpoint& operator=(const Endpoint&) = delete;
+    ~Endpoint();
+    void bind(EndpointInfo info, IAudioEndpointVolumeCallback* callback = nullptr);
+    bool watching() const { return listener != nullptr; }
+    bool refreshVolume();
     Format choice(int rate, int bits) const;
     HRESULT apply(int rate, int bits);
     bool refresh();

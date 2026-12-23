@@ -1,8 +1,6 @@
 #include "panel.h"
 #include <algorithm>
 #include <cmath>
-#include <map>
-#include <tuple>
 #include <wincodec.h>
 
 namespace deck {
@@ -116,7 +114,6 @@ wstring khz(int rate) {
 class Face {
     Panel& p;
     HDC dc;
-    std::map<std::tuple<int, int, int>, HFONT> fonts;
     double hoverAmount;
     int yOffset{};
     void rect(int x, int y, int w, int h, Color c) {
@@ -148,7 +145,7 @@ class Face {
         Ellipse(dc, x - r, y + yOffset - r, x + r + 1, y + yOffset + r + 1);
     }
     HFONT typeface(int size, int weight, int family) {
-        auto& font = fonts[{size, weight, family}];
+        auto& font = p.paintCache.fonts[{size, weight, family}];
         if (!font) {
             constexpr PCWSTR faces[]{L"Microsoft YaHei UI", L"Consolas", L"Segoe UI", L"Segoe Fluent Icons"};
             font =
@@ -326,9 +323,10 @@ class Face {
             top = y + std::clamp((h - visible) / 2 + offset, 0, h - visible);
             bottom = top + visible;
             if (visible < h) {
-                SetStretchBltMode(dc, HALFTONE);
+                const auto prior = SetStretchBltMode(dc, HALFTONE);
                 SetBrushOrgEx(dc, 0, 0, nullptr);
                 StretchBlt(dc, x, top + yOffset, w, visible, dc, x, y + yOffset, w, h, SRCCOPY);
+                SetStretchBltMode(dc, prior);
                 rect(x, y, w, top - y, slot);
                 rect(x, bottom, w, y + h - bottom, slot);
                 // Use a dark pixel from the fixed housing for the shadow, without another bitmap.
@@ -560,10 +558,6 @@ class Face {
     Face(Panel& owner, HDC target) : p(owner), dc(target) {
         hoverAmount = std::min(1., double(GetTickCount64() - p.animStart) / 115.);
     }
-    ~Face() {
-        for (auto& [key, font] : fonts)
-            DeleteObject(font);
-    }
     void draw(bool onlyMeters = false, bool onlyStrip = false) {
         SetBkMode(dc, TRANSPARENT);
         SelectObject(dc, GetStockObject(DC_BRUSH));
@@ -625,35 +619,58 @@ class Face {
 };
 } // namespace
 
+PaintCache::~PaintCache() {
+    clear();
+}
+
+void PaintCache::clear() {
+    if (dc)
+        DeleteDC(dc);
+    if (strip)
+        DeleteObject(strip);
+    dc = nullptr;
+    strip = nullptr;
+    for (const auto& [key, font] : fonts)
+        DeleteObject(font);
+    fonts.clear();
+}
+
 void paint(Panel& p, HDC output, const RECT& dirty) {
+    if (IsRectEmpty(&dirty))
+        return;
     RECT size{};
     GetClientRect(p.window, &size);
-    auto dc = CreateCompatibleDC(output);
-    auto bitmap = CreateCompatibleBitmap(output, dirty.right - dirty.left, dirty.bottom - dirty.top);
-    if (!dc || !bitmap) {
-        if (bitmap)
-            DeleteObject(bitmap);
-        if (dc)
-            DeleteDC(dc);
+    const auto bars = scaled(meterBars, p.dpi);
+    const auto strip = scaled(meterStrip, p.dpi);
+    const bool mixer = p.page == Page::mixer;
+    const bool barsOnly = mixer && EqualRect(&dirty, &bars) && !p.flip.moving() && p.showMeter();
+    const bool stripOnly = mixer && EqualRect(&dirty, &strip);
+    auto& cache = p.paintCache;
+    if (!cache.dc)
+        cache.dc = CreateCompatibleDC(output);
+    auto dc = cache.dc;
+    if (!dc)
         return;
-    }
+    if ((barsOnly || stripOnly) && !cache.strip)
+        cache.strip = CreateCompatibleBitmap(output, strip.right - strip.left, strip.bottom - strip.top);
+    auto bitmap = barsOnly || stripOnly
+                      ? cache.strip
+                      : CreateCompatibleBitmap(output, dirty.right - dirty.left, dirty.bottom - dirty.top);
+    if (!bitmap)
+        return;
     auto old = SelectObject(dc, bitmap);
     SetMapMode(dc, MM_ANISOTROPIC);
     SetWindowExtEx(dc, width, height, nullptr);
     SetViewportExtEx(dc, size.right, size.bottom, nullptr);
     SetViewportOrgEx(dc, -dirty.left, -dirty.top, nullptr);
-    auto bars = scaled(meterBars, p.dpi);
-    auto strip = scaled(meterStrip, p.dpi);
-    const bool mixer = p.page == Page::mixer;
-    Face(p, dc).draw(mixer && EqualRect(&dirty, &bars) && !p.flip.moving() && p.showMeter(),
-                     mixer && EqualRect(&dirty, &strip));
+    Face(p, dc).draw(barsOnly, stripOnly);
     SetMapMode(dc, MM_TEXT);
     SetViewportOrgEx(dc, 0, 0, nullptr);
     BitBlt(output, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top, dc, 0, 0,
            SRCCOPY);
     SelectObject(dc, old);
-    DeleteObject(bitmap);
-    DeleteDC(dc);
+    if (bitmap != cache.strip)
+        DeleteObject(bitmap);
 }
 
 int exportPanel(const wchar_t* file) {
@@ -664,10 +681,8 @@ int exportPanel(const wchar_t* file) {
     auto wanted = preferred();
     if (!p.hardware.empty()) {
         p.selected = selectDevice(p.hardware, wanted);
-        p.audio.connect(p.selected.id);
-        Endpoint recording;
-        recording.connect(p.selected.id, true);
-        p.capture = recording.active();
+        p.audio.bind(probeEndpoint(p.selected.id, false));
+        p.capture = !probeEndpoint(p.selected.id, true).id.empty();
         p.knob = p.audio.gain;
     }
     p.asio = readAsio();

@@ -105,32 +105,21 @@ OutputState outputState(const wstring& id) {
     return findEndpoint(id, eRender, endpoint);
 }
 
-void Endpoint::connect(const wstring& id, bool input) {
-    *this = Endpoint{};
-    findEndpoint(id, input ? eCapture : eRender, device);
-    if (!device)
-        return;
+EndpointInfo probeEndpoint(const wstring& id, bool input) {
+    EndpointInfo info;
+    ComPtr<IMMDevice> device;
+    if (findEndpoint(id, input ? eCapture : eRender, device) != OutputState::active)
+        return info;
     wchar_t* key{};
-    if (SUCCEEDED(device->GetId(&key))) {
-        endpointId = key;
-        CoTaskMemFree(key);
-    }
-    device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &volume);
-    device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter);
-    if (volume)
-        volume->GetChannelCount(&channels);
-    if (meter &&
-        (FAILED(meter->GetMeteringChannelCount(&meterChannels)) || !meterChannels || meterChannels > 32))
-        meter.Reset();
-    // The software peak meter returns silence when playback bypasses the Windows mixer.
-    DWORD support{};
-    hardwareMeter = meter && SUCCEEDED(meter->QueryHardwareSupport(&support)) &&
-                    (support & ENDPOINT_HARDWARE_SUPPORT_METER);
-    refresh();
+    if (FAILED(device->GetId(&key)))
+        return info;
+    info.id = key;
+    CoTaskMemFree(key);
+    const auto format = current(device.Get());
     ComPtr<IAudioClient> client;
     if (format.channels < 1 || format.channels > 2 ||
         FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)))
-        return;
+        return info;
     for (int rate : rates) {
         for (int depth : depths) {
             for (int container : {depth, 32}) {
@@ -143,7 +132,7 @@ void Endpoint::connect(const wstring& id, bool input) {
                     hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr);
                 }
                 if (hr == S_OK) {
-                    formats.push_back(fmt);
+                    info.formats.push_back(fmt);
                     break;
                 }
                 if (depth != 24)
@@ -151,6 +140,52 @@ void Endpoint::connect(const wstring& id, bool input) {
             }
         }
     }
+    return info;
+}
+
+Endpoint::~Endpoint() {
+    if (listener)
+        volume->UnregisterControlChangeNotify(listener.Get());
+}
+
+void Endpoint::bind(EndpointInfo info, IAudioEndpointVolumeCallback* callback) {
+    if (listener)
+        volume->UnregisterControlChangeNotify(listener.Get());
+    listener.Reset();
+    volume.Reset();
+    device.Reset();
+    meter.Reset();
+    channels = meterChannels = 0;
+    hardwareMeter = muted = false;
+    gain = levels[0] = levels[1] = 0;
+    format = {};
+    endpointId = std::move(info.id);
+    formats.clear();
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (endpointId.empty() ||
+        FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
+        FAILED(enumerator->GetDevice(endpointId.c_str(), &device)))
+        return;
+    DWORD state{};
+    if (FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE) {
+        device.Reset();
+        return;
+    }
+    formats = std::move(info.formats);
+    device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &volume);
+    device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter);
+    if (volume)
+        volume->GetChannelCount(&channels);
+    if (meter &&
+        (FAILED(meter->GetMeteringChannelCount(&meterChannels)) || !meterChannels || meterChannels > 32))
+        meter.Reset();
+    // The software peak meter returns silence when playback bypasses the Windows mixer.
+    DWORD support{};
+    hardwareMeter = meter && SUCCEEDED(meter->QueryHardwareSupport(&support)) &&
+                    (support & ENDPOINT_HARDWARE_SUPPORT_METER);
+    if (volume && callback && SUCCEEDED(volume->RegisterControlChangeNotify(callback)))
+        listener = callback;
+    refresh();
 }
 
 Format Endpoint::choice(int rate, int bits) const {
@@ -189,9 +224,13 @@ HRESULT Endpoint::apply(int rate, int bits) {
 
 bool Endpoint::refresh() {
     const auto before = format;
+    format = current(device.Get());
+    return refreshVolume() || before != format;
+}
+
+bool Endpoint::refreshVolume() {
     float old = gain, left = levels[0], right = levels[1];
     bool wasMuted = muted;
-    format = current(device.Get());
     if (volume) {
         BOOL state{};
         volume->GetMasterVolumeLevelScalar(&gain);
@@ -200,7 +239,7 @@ bool Endpoint::refresh() {
         for (UINT i = 0; i < std::min(channels, 2u); ++i)
             volume->GetChannelVolumeLevelScalar(i, &levels[i]);
     }
-    return before != format || old != gain || muted != wasMuted || left != levels[0] || right != levels[1];
+    return old != gain || muted != wasMuted || left != levels[0] || right != levels[1];
 }
 
 bool Endpoint::setVolume(float scalar, int channel) {
@@ -211,14 +250,14 @@ bool Endpoint::setVolume(float scalar, int channel) {
                           : volume->SetChannelVolumeLevelScalar(channel, scalar, nullptr);
     if (FAILED(hr))
         return false;
-    refresh();
+    refreshVolume();
     return true;
 }
 
 bool Endpoint::mute() {
     if (!volume || FAILED(volume->SetMute(!muted, nullptr)))
         return false;
-    refresh();
+    refreshVolume();
     return true;
 }
 

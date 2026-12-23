@@ -3,6 +3,9 @@
 #include "devices/recovery.h"
 #include "drivers/bravo.h"
 #include <chrono>
+#include <memory>
+#include <map>
+#include <tuple>
 
 namespace deck {
 constexpr int width = 576, height = 542;
@@ -83,12 +86,29 @@ struct MeterFlip {
 constexpr RECT meterStrip{27, 169, 386, 237};
 constexpr RECT meterBars{55, 174, 374, 207};
 RECT scaled(RECT area, UINT dpi);
+struct DeviceScan;
+
+struct PaintCache {
+    HDC dc{};
+    HBITMAP strip{};
+    std::map<std::tuple<int, int, int>, HFONT> fonts;
+    PaintCache() = default;
+    PaintCache(const PaintCache&) = delete;
+    PaintCache& operator=(const PaintCache&) = delete;
+    ~PaintCache();
+    void clear();
+};
 
 struct Panel {
     HWND window{};
     UINT dpi{96};
     std::vector<Device> hardware;
     Device selected;
+    std::shared_ptr<DeviceScan> pending;
+    wstring requested;
+    bool rescan{}, wantInput{};
+    ComPtr<IAudioEndpointVolumeCallback> volumeCallback;
+    ULONGLONG lastRefresh{}, retryAfter{};
     Endpoint audio;
     bool input{}, capture{}, linked{true}, outputActive{}, startup{}, automatic{}, reducedMotion{};
     Asio asio;
@@ -111,14 +131,17 @@ struct Panel {
     ULONGLONG hold[2]{};
     float knob{};
     DialBitmap dialBitmap;
+    PaintCache paintCache;
     ULONGLONG animStart{}, pageStart{};
 
     void scan(const wstring& device = {});
+    void retryScan();
+    void finishScan();
     void change(Page target);
     void notify(const wstring& text, bool failed = false);
     void animate();
     void command(Control control);
-    void refresh();
+    void refresh(bool force = false);
     bool asioOutput() const;
     bool showMeter() const { return !meterFailed && audio.metered(asioOutput()); }
     void resetMeter(bool failed = false);
