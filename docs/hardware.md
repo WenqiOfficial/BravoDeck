@@ -22,15 +22,18 @@
 
 ## 接口约定
 
-- 共享模式读 PKEY_AudioEngine_DeviceFormat，通过 IAudioClient 查询 PCM 支持，尝试 IPolicyConfig 设置共享格式并回读。后者属于 Windows 内部接口，系统版本差异可能导致写入失败，可在「系统声音」切换。
+- 共享模式读取 PKEY_AudioEngine_DeviceFormat。用 IAudioClient 的独占格式探测获取驱动 PCM 候选组合，再尝试通过 IPolicyConfig 设置共享格式并回读。候选组合不能保证 Windows 允许写入。IPolicyConfig 属于 Windows 内部接口，系统版本差异可能导致写入失败，可在「系统声音」切换。
 - BRAVO-HD 3.10 的状态区有固定版本标记和布局。面板只在已知版本下同步可写偏好。驱动未加载时从 HKCU\Software\ASIO\BRAVO-HD 获取偏好。BufferSize 以 0.1 ms 为单位，运行缓冲按实际帧数除以采样率计算。
 - 参考包原厂面板隐藏 3 ms 档。播放过程中保留实时状态显示，准备或运行状态下禁用偏好编辑。DSD 模式由宿主与硬件协商。
+- 单独修改位深或缓冲时只写入对应字段。预设会同时修改两项。写后核对注册表与驱动状态，失败时只尝试恢复仍为本次写入值的字段。原厂接口不提供跨进程事务，出现冲突提示时请核对两项偏好。
 - ASIO 直出绕过 Windows 软件峰值表。面板通过 `IAudioMeterInformation::QueryHardwareSupport` 判断端点是否支持硬件电平。SK02 直出期间显示实际缓冲信息，其他具备硬件峰值表的型号仍需真机验证。[Windows 峰值表接口](https://learn.microsoft.com/windows/win32/api/endpointvolume/nn-endpointvolume-iaudiometerinformation)
 - 自动检测依据即插即用状态和活动端点。端点正常但模拟输出无声时，请使用手动恢复。USB 端口重置会同时重新枚举同一复合设备的其他接口。
 
 ## 当前验证范围
 
-已完成本地 Release 编译、离屏面板渲染、SK02 只读识别、原厂偏好核对及托盘内存采样。待实测项目包括格式切换后的播放、ASIO 设置在宿主重开后的实际生效、DSD 指示、双设备切换、全新安装、休眠唤醒、设备重启和 USB 复位。未测得端到端延迟或音质变化。
+在一台 SK02 上，确认 Windows 播放会话不活跃、峰值为零且 ASIO 待机后，分别执行了设备重启和 USB 端口重置。两次均返回成功，同一设备输出重新就绪，Windows 格式保持 352.8 kHz / 32 bit，ASIO 偏好保持 32 bit / 10 ms。未验证 USB 物理断电，也未通过听音确认恢复效果。
+
+已完成面板离屏渲染、通知与重绑检查、隔离的 ASIO 写入冲突模拟，以及当前用户安装文件的隔离安装和卸载。仍需实测格式切换后的播放、ASIO 设置在宿主重开后的实际生效、DSD 指示、双设备切换、正式安装环境的升级与卸载、休眠唤醒。未测得端到端延迟或音质变化。
 
 ## 驱动来源
 

@@ -2,7 +2,7 @@
 
 ## 生命周期
 
-同一个可执行文件按启动方式承担不同工作。通常启动时创建当前登录会话唯一的托盘进程。它接收 Explorer 重建、系统电源、托盘点击和显示面板消息。面板单独初始化 COM 和 Core Audio，窗口关闭后释放控件、声卡句柄和绘制资源。再次启动会请求已有托盘进程打开面板。
+同一个可执行文件按启动方式承担不同工作。通常启动时创建当前登录会话唯一的托盘进程。它接收 Explorer 重建、系统电源、托盘点击和显示面板消息。面板单独初始化 COM 和 Core Audio。正常收起后面板进程退出。若有安装或恢复任务，隐藏的面板先释放音频绑定与绘制缓存，保留任务句柄，完成后通知托盘并退出。再次打开可继续查看进度。
 
 | 目录 | 职责 | 主要入口 |
 | --- | --- | --- |
@@ -20,7 +20,9 @@ Configuration Manager 按 USB 枚举器查找已连接设备，用驱动服务�
 
 BRAVO-HD 运行状态缺少 USB 实例 ID。仅当选中输出、设备使用原厂驱动且已连接的原厂驱动设备只有一台时，数码屏才跟随 ASIO 流。其他情况下单独在底栏显示运行中的 ASIO 流。下方两组设置始终读取 Windows 共享格式与 ASIO 偏好。
 
-WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后重新枚举。窗口可见时每 700 ms 核对音频格式、音量与 ASIO。电平表在有信号时约 30 Hz 采样，安静时降至 8 Hz，仅在显示段变化时重绘。峰值保持 750 ms。ASIO 直出且缺少硬件峰值表时暂停电平采样。托盘模式释放监听与电平计。
+WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后触发后台扫描。工作线程独立初始化 COM，只传回端点 ID、候选格式和设备信息。面板线程按 ID 重新绑定音频接口。扫描期间的新请求合并到下一轮，过期结果不用于切换设备。
+
+音量变化由 IAudioEndpointVolumeCallback 通知。可见时每 700 ms 读取 ASIO 状态，回调注册失败时同时读取音量。每 7 秒校对一次共享格式、音量、驱动路径与偏好。电平表在有信号时约 30 Hz 采样，安静时降至 8 Hz，仅在显示段变化时重绘。峰值保持 750 ms。ASIO 直出且缺少硬件峰值表时暂停电平采样。面板复用字体、内存 DC 与翻板位图，在 DPI 或显示环境变化时重建缓存。
 
 ## 交互与视觉
 
@@ -30,6 +32,6 @@ WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后重新枚举。窗口�
 
 ## 恢复状态
 
-开启自动恢复后，登录或唤醒延时 8 秒检查首选设备，4 秒后再次确认。设备离线、被主动禁用或 ASIO 已加载时跳过。请求提权后，执行进程再次检查目标与故障状态。每轮最多重启一次。手动 USB 重置先找到复合设备父节点与所在集线器，逐端口匹配驱动键。找不到准确目标时返回错误。操作后最多等待约 10 秒确认输出端点重新出现。
+开启自动恢复后，登录或唤醒延时 8 秒检查首选设备，4 秒后再次确认。设备离线、被主动禁用、状态未知或 ASIO 已加载时跳过。请求提权后，执行进程再次检查目标与故障状态。每轮最多重启一次。实例 ID 按完整字符串匹配，忽略字母大小写，执行时使用当前枚举值。手动 USB 重置先找到复合设备父节点与所在集线器，逐端口匹配驱动键。找不到准确目标时返回错误。恢复进程等待 pnputil 退出后再检查输出端点，检查约持续 10 秒，期间继续持有互斥锁。
 
 [Windows 设备格式](https://learn.microsoft.com/windows/win32/coreaudio/device-formats) · [端口重置](https://learn.microsoft.com/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port) · [USB 重新枚举](https://learn.microsoft.com/windows-hardware/drivers/usbcon/how-to-recover-from-usb-pipe-errors)

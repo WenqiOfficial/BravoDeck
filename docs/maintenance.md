@@ -8,6 +8,13 @@ CMakeLists.txt 中的 project 版本是唯一版本来源。维护者更新版�
 
 ## 设备支持
 
+配置 CMake 后可在不连接声卡的情况下运行设备选择回归测试。测试覆盖多台同名设备、首选设备离线、PnP 字母大小写和截断的实例 ID。Windows CI 会在打包前运行同一组检查。
+
+```powershell
+cmake --build build --config Release --target device_selection_tests
+ctest --test-dir build -C Release --output-on-failure --no-tests=error
+```
+
 先收集设备型号、音频接口 VID/PID、驱动服务、ASIO 版本和原厂面板可见项目。共享格式按设备查询。新增硬件时优先复用设备枚举及端点绑定。恢复操作应精确到设备实例，USB 重置还需核对端口。记录哪些功能实际运行过、哪些仅验证读数。
 
 ## 资源占用
