@@ -178,14 +178,13 @@ class Face {
         if (on)
             circle(x - 1, y - 1, 1, blend(c, paper, .7));
     }
-    int control(Action a, int x, int y, int w, int h, int value = 0, bool enabled = true) {
-        int id = int(p.controls.size());
-        p.controls.push_back({{x, y, x + w, y + h}, a, value, enabled});
-        return id;
+    Control control(Action a, int x, int y, int w, int h, int value = 0, bool enabled = true) {
+        p.controls.push_back({{x, y + yOffset, x + w, y + yOffset + h}, a, value, enabled});
+        return p.controls.back();
     }
     void key(Action a, int x, int y, int w, int h, const wstring& label, int value = 0, bool active = false,
              bool enabled = true, int family = 0, int size = 14) {
-        int id = control(a, x, y, w, h, value, enabled);
+        auto id = control(a, x, y, w, h, value, enabled);
         const bool down = p.pressed == id;
         const bool shared = a == Action::rate || a == Action::bit || a == Action::output;
         const bool preference = a == Action::asioBit || a == Action::buffer;
@@ -225,7 +224,7 @@ class Face {
         for (int i = 0; i < 4; ++i)
             rect(20 + i * 6, 24 - bars[i] / 2, 4, bars[i], orange);
         text(51, 0, 157, 48, L"BravoDeck", 23, paper, DT_LEFT, 700, 2);
-        int picker = control(Action::select, 188, 8, 237, 32);
+        auto picker = control(Action::select, 188, 8, 237, 32);
         well(188, 9, 237, 30, glass);
         led(203, 24, green, p.audio.active());
         text(216, 9, 175, 30, p.selected.id.empty() ? L"选择设备" : p.selected.name, 14,
@@ -377,7 +376,7 @@ class Face {
         }
         // Preserve the exact rate in the header if it cannot fit the fixed xxx.x kHz scale.
         if (showHz)
-            status = std::to_wstring(rate) + L" Hz";
+            status = std::to_wstring(rate) + L" Hz" + (metered ? L" · " + stream.bufferTime() : L"");
         text(statusX, 78, 373 - statusX, 25, status, 13, direct ? green : sub, DT_RIGHT, direct ? 600 : 500);
         readout(showHz ? 0 : rate, bits);
         strip();
@@ -398,7 +397,7 @@ class Face {
             text(43 + i * 62, 209, 32, 18, scale[i], 12, sub, DT_CENTER, 400, 1);
     }
     void dial() {
-        int id = control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
+        auto id = control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
         constexpr int x = 482, y = 141;
         int left = x - dialSide / 2, top = y + yOffset - dialSide / 2;
         POINT bounds[]{{left, top}, {left + dialSide, top + dialSide}};
@@ -446,7 +445,7 @@ class Face {
         text(21, 306, 244, 22, L"采样率  /  kHz", 12, sub);
         int n = 0;
         for (int rate : rates) {
-            bool supported = p.audio.supports(rate, fmt.bits);
+            bool supported = p.audio.choice(rate, 0).rate != 0;
             if (!supported && rate != fmt.rate && (rate == 32000 || rate > 384000))
                 continue;
             key(Action::rate, 21 + (n % 4) * 62, 331 + (n / 4) * 31, 57, 27, khz(rate), rate,
@@ -457,14 +456,14 @@ class Face {
             text(21, 400, 244, 22, L"位深", 12, sub);
         for (int i = 0; i < 3; ++i)
             key(Action::bit, 21 + i * 83, 432, 77, 32, std::to_wstring(depths[i]) + L" bit", depths[i],
-                fmt.bits == depths[i], p.audio.supports(fmt.rate, depths[i]), 1);
+                fmt.bits == depths[i], p.audio.choice(0, depths[i]).rate != 0, 1);
         if (p.asio.running()) {
             section(308, 276, 247, L"ASIO 偏好", L"已锁定");
             text(497, 276, 18, 23, L"\uE72E", 12, sub, DT_CENTER, 400, 3);
         } else
             section(308, 276, 247, L"ASIO 偏好", p.asio.summary());
         if (!p.asio.installed) {
-            key(Action::options, 308, 323, 244, 40, L"安装 BRAVO-HD 驱动");
+            key(Action::options, 308, 323, 244, 40, L"安装 BRAVO-HD 驱动", 1);
             return;
         }
         text(308, 306, 246, 22, L"位深", 12, sub);
@@ -517,7 +516,7 @@ class Face {
             section(24, 78, 528, L"USB 音频设备");
             if (p.hardware.empty()) {
                 text(24, 132, 528, 42, L"等待连接 BRAVO-HD 设备", 16, sub, DT_CENTER);
-                key(Action::options, 165, 207, 246, 42, L"驱动与诊断");
+                key(Action::options, 165, 207, 246, 42, L"驱动与诊断", 1);
             }
             for (int i = p.listOffset; i < int(p.hardware.size()) && i < p.listOffset + 6; ++i) {
                 const auto& item = p.hardware[i];
@@ -533,7 +532,7 @@ class Face {
                 int y = 155 + 95 * i;
                 auto val = p.audio.levels[i];
                 text(27, y, 42, 32, i ? L"R" : L"L", 18, amber, DT_CENTER, 700, 1);
-                int id = control(i ? Action::right : Action::left, 75, y, 390, 34, 0, p.audio.channels >= 2);
+                auto id = control(i ? Action::right : Action::left, 75, y, 390, 34, 0, p.audio.channels >= 2);
                 well(75, y + 12, 389, 10, ink);
                 rect(77, y + 14, int(384 * val), 5, orange);
                 int x = 77 + int(384 * val);
@@ -542,13 +541,13 @@ class Face {
                 text(471, y, 78, 32, std::to_wstring(int(val * 100 + .5f)) + L"%", 16, paper, DT_CENTER, 500,
                      1);
             }
-            key(Action::link, 166, 354, 244, 39, L"左右联动", 0, p.audio.linked);
+            key(Action::link, 166, 354, 244, 39, L"左右联动", 0, p.linked);
             return;
         }
         section(24, 78, 528, L"设备恢复", p.selected.name);
         well(24, 123, 527, 108, glass);
-        led(51, 156, green, p.audio.active());
-        text(70, 136, 448, 40, p.audio.active() ? L"Windows 已识别输出端点" : L"输出端点不可用", 17, paper);
+        led(51, 156, green, p.outputActive);
+        text(70, 136, 448, 40, p.outputActive ? L"Windows 已识别输出端点" : L"输出端点不可用", 17, paper);
         text(70, 182, 447, 27, p.selected.id, 13, sub, DT_LEFT, 500, 1);
         text(25, 259, 523, 26, L"恢复操作会中断此设备的播放与录音。", 14, sub);
         key(Action::restart, 24, 304, 254, 44, L"重启声卡", 0, true, !p.process && !p.selected.id.empty());
@@ -603,7 +602,7 @@ class Face {
             if (main && p.audio.active()) {
                 const bool sk02Output = !p.input && p.selected.isSk02();
                 const auto info = L"USB / " + std::to_wstring(p.audio.format.channels) + L" CH · " +
-                                  (p.asio.installed ? L"BRAVO-HD" : L"Windows Audio");
+                                  (p.selected.bravoDriver ? L"BRAVO-HD" : L"Windows Audio");
                 text(125, 498, sk02Output ? 189 : 322, 32, info, 13, sub, DT_CENTER, 600, 1);
                 if (sk02Output) {
                     rect(318, 507, 1, 14, rim);

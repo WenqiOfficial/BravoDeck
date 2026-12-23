@@ -135,7 +135,14 @@ void Endpoint::connect(const wstring& id, bool input) {
         for (int depth : depths) {
             for (int container : {depth, 32}) {
                 auto fmt = pcm(rate, depth, container, format.channels);
-                if (client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr) == S_OK) {
+                // Probe driver candidates. The current shared mixer cannot enumerate new defaults.
+                auto hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr);
+                if (hr != S_OK && depth == container) {
+                    fmt.Format.wFormatTag = WAVE_FORMAT_PCM;
+                    fmt.Format.cbSize = 0;
+                    hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr);
+                }
+                if (hr == S_OK) {
                     formats.push_back(fmt);
                     break;
                 }
@@ -146,10 +153,21 @@ void Endpoint::connect(const wstring& id, bool input) {
     }
 }
 
-bool Endpoint::supports(int rate, int bits) const {
-    return std::any_of(formats.begin(), formats.end(), [&](const auto& fmt) {
-        return int(fmt.Format.nSamplesPerSec) == rate && fmt.Samples.wValidBitsPerSample == bits;
-    });
+Format Endpoint::choice(int rate, int bits) const {
+    Format best{};
+    int distance = INT_MAX;
+    for (const auto& fmt : formats) {
+        const Format candidate{int(fmt.Format.nSamplesPerSec), fmt.Samples.wValidBitsPerSample,
+                               fmt.Format.nChannels};
+        if ((rate && rate != candidate.rate) || (bits && bits != candidate.bits))
+            continue;
+        const int delta = rate ? std::abs(candidate.bits - format.bits) : std::abs(candidate.rate - format.rate);
+        if (delta < distance || (delta == distance && candidate.bits > best.bits)) {
+            best = candidate;
+            distance = delta;
+        }
+    }
+    return best;
 }
 
 HRESULT Endpoint::apply(int rate, int bits) {
@@ -204,12 +222,15 @@ bool Endpoint::mute() {
     return true;
 }
 
-bool Endpoint::peaks(float* values) {
+HRESULT Endpoint::peaks(float* values) {
     float channelsNow[32]{};
-    if (!meter || FAILED(meter->GetChannelsPeakValues(meterChannels, channelsNow)))
-        return false;
+    if (!meter)
+        return E_NOINTERFACE;
+    auto hr = meter->GetChannelsPeakValues(meterChannels, channelsNow);
+    if (FAILED(hr))
+        return hr;
     values[0] = channelsNow[0];
     values[1] = channelsNow[meterChannels > 1 ? 1 : 0];
-    return true;
+    return S_OK;
 }
 } // namespace deck

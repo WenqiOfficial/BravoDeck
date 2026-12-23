@@ -78,6 +78,9 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case showSetup:
         show(msg == showSetup);
         return 0;
+    case jobFinished:
+        trayIcon(hwnd, NIM_MODIFY, wp ? L"后台操作未完成，请打开面板检查设备。" : L"后台操作已完成。");
+        return 0;
     case iconEvent:
         if (lp == WM_LBUTTONUP)
             show(false);

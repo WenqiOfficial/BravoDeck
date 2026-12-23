@@ -29,18 +29,17 @@ class Endpoint {
     Format format{};
     float gain{};
     bool muted{};
-    bool linked{true};
     UINT channels{};
     float levels[2]{};
     bool active() const { return device != nullptr; }
     bool adjustable() const { return volume != nullptr; }
     bool metered(bool direct) const { return meter && (!direct || hardwareMeter); }
     void connect(const wstring& id, bool input = false);
-    bool supports(int rate, int bits) const;
+    Format choice(int rate, int bits) const;
     HRESULT apply(int rate, int bits);
     bool refresh();
     bool setVolume(float scalar, int channel = -1);
     bool mute();
-    bool peaks(float* values);
+    HRESULT peaks(float* values);
 };
 } // namespace deck

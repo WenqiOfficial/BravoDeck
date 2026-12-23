@@ -12,6 +12,7 @@ constexpr wchar_t panelClass[] = L"BravoDeck.Panel";
 constexpr UINT showPanel = WM_APP + 1;
 constexpr UINT closeDeck = WM_APP + 2;
 constexpr UINT showSetup = WM_APP + 3;
+constexpr UINT jobFinished = WM_APP + 4;
 
 inline wstring executable() {
     wchar_t path[32768];

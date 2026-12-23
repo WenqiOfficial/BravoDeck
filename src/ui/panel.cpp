@@ -1,5 +1,6 @@
 #include "panel.h"
 #include <algorithm>
+#include <audioclient.h>
 #include <cmath>
 #include <dbt.h>
 #include <windowsx.h>
@@ -53,7 +54,9 @@ class Notifications final : public IMMNotificationClient {
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return changed(); }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return changed(); }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY key) override {
+        return IsEqualPropertyKey(key, PKEY_AudioEngine_DeviceFormat) ? changed() : S_OK;
+    }
 };
 
 LRESULT CALLBACK dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -115,6 +118,7 @@ void Panel::scan(const wstring& device) {
         audio = std::move(recording);
     else
         audio.connect(selected.id);
+    outputActive = input ? outputState(selected.id) == OutputState::active : audio.active();
     knob = audio.gain;
     asio = readAsio();
     version = asioVersion();
@@ -124,7 +128,8 @@ void Panel::scan(const wstring& device) {
         change(Page::mixer);
     if (device.empty() && !selected.id.empty() && wanted != selected.id)
         save(L"Device", selected.id);
-    hover = pressed = focus = -1;
+    controls.clear();
+    hover = pressed = focus = {};
     if (GetCapture() == window)
         ReleaseCapture();
     resetMeter();
@@ -151,7 +156,8 @@ void Panel::notify(const wstring& text, bool failed) {
 
 void Panel::change(Page target) {
     page = target;
-    hover = pressed = focus = -1;
+    controls.clear();
+    hover = pressed = focus = {};
     pageStart = GetTickCount64();
     if (!process)
         message.clear();
@@ -165,7 +171,7 @@ void Panel::change(Page target) {
 }
 
 void Panel::gain(float value, int c) {
-    if (c >= 0 && audio.linked) {
+    if (c >= 0 && linked) {
         float old = audio.levels[c];
         if (!audio.setVolume(value, c) || !audio.setVolume(value, 1 - c)) {
             audio.setVolume(old, c);
@@ -173,7 +179,7 @@ void Panel::gain(float value, int c) {
         }
     } else if (!audio.setVolume(value, c))
         notify(L"无法调整音量", true);
-    if (pressed >= 0 || reducedMotion)
+    if (pressed || reducedMotion)
         knob = audio.gain;
     animate();
 }
@@ -186,7 +192,7 @@ void Panel::command(Control c) {
     switch (a) {
     case Action::close:
     case Action::minimize:
-        DestroyWindow(window);
+        SendMessageW(window, WM_CLOSE, 0, 0);
         return;
     case Action::exit:
         if (auto tray = FindWindowW(trayClass, nullptr))
@@ -222,15 +228,16 @@ void Panel::command(Control c) {
     case Action::rate:
     case Action::bit: {
         auto fmt = audio.format;
-        int rate = a == Action::rate ? v : fmt.rate;
-        int bits = a == Action::bit ? v : fmt.bits;
-        if (rate == fmt.rate && bits == fmt.bits)
+        auto target = a == Action::rate ? audio.choice(v, 0) : audio.choice(0, v);
+        if (!target.rate || target == fmt)
             break;
-        auto hr = audio.apply(rate, bits);
+        auto hr = audio.apply(target.rate, target.bits);
         if (FAILED(hr))
             notify(L"格式切换失败，请检查占用或打开系统声音" + codeText(hr), true);
         else if (hr == S_FALSE)
             notify(L"已提交，等待 Windows 更新格式");
+        else if (target.rate != fmt.rate && target.bits != fmt.bits)
+            notify(L"已匹配 " + std::to_wstring(target.rate) + L" Hz · " + std::to_wstring(target.bits) + L" bit");
         SetTimer(window, scanTimer, 500, nullptr);
         break;
     }
@@ -265,7 +272,7 @@ void Panel::command(Control c) {
         change(Page::levels);
         break;
     case Action::link:
-        audio.linked = !audio.linked;
+        linked = !linked;
         break;
     case Action::recovery:
         change(Page::recovery);
@@ -278,6 +285,7 @@ void Panel::command(Control c) {
             process = launch(args, true, window);
             if (process) {
                 job = cycle ? Job::cycle : Job::restart;
+                jobStarted = GetTickCount64();
                 SetTimer(window, processTimer, 350, nullptr);
                 notify(L"正在等待声卡重新连接…");
             } else
@@ -325,13 +333,29 @@ void Panel::command(Control c) {
 }
 
 void Panel::pollJob() {
-    if (!process || WaitForSingleObject(process, 0) != WAIT_OBJECT_0)
+    if (!process)
         return;
+    auto wait = WaitForSingleObject(process, 0);
+    if (wait == WAIT_TIMEOUT) {
+        if (jobStarted && GetTickCount64() - jobStarted > 30000) {
+            jobStarted = 0;
+            notify(L"设备恢复仍在运行，请等待操作结束");
+        }
+        return;
+    }
     DWORD code{};
-    GetExitCodeProcess(process, &code);
+    if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process, &code))
+        code = GetLastError();
     CloseHandle(process);
     process = nullptr;
     KillTimer(window, processTimer);
+    jobStarted = 0;
+    if (hidden) {
+        if (auto tray = FindWindowW(trayClass, nullptr))
+            PostMessageW(tray, jobFinished, code, 0);
+        DestroyWindow(window);
+        return;
+    }
     if (!code)
         notify(job == Job::install ? L"安装完成" : L"声卡输出端点已就绪");
     else if (code == ERROR_CANCELLED || code == 1602)
@@ -399,7 +423,11 @@ void Panel::tickMeter() {
     if (page != Page::mixer || !audio.metered(asioOutput()))
         return;
     float sample[2]{};
-    if (!audio.peaks(sample)) {
+    auto hr = audio.peaks(sample);
+    if (FAILED(hr)) {
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED ||
+            hr == E_INVALIDARG || hr == RPC_E_DISCONNECTED)
+            SetTimer(window, scanTimer, 400, nullptr);
         if (!meterFailed) {
             resetMeter(true);
             InvalidateRect(window, nullptr, FALSE);
@@ -434,11 +462,11 @@ void Panel::tickMeter() {
     SetTimer(window, meterTimer, moving ? 33 : 125, nullptr);
 }
 
-int Panel::hit(int x, int y) const {
-    for (int i = 0; i < int(controls.size()); ++i)
-        if (controls[i].enabled && PtInRect(&controls[i].rect, {x, y}))
-            return i;
-    return -1;
+Control Panel::hit(int x, int y) const {
+    for (const auto& control : controls)
+        if (control.enabled && PtInRect(&control.rect, {x, y}))
+            return control;
+    return {};
 }
 
 LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
@@ -460,6 +488,24 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
         return TRUE;
+    case WM_CLOSE:
+        if (!process) {
+            DestroyWindow(window);
+            return 0;
+        }
+        hidden = true;
+        ShowWindow(window, SW_HIDE);
+        for (auto id : {monitorTimer, meterTimer, motionTimer, flipTimer, scanTimer})
+            KillTimer(window, id);
+        audio = {};
+        return 0;
+    case WM_SHOWWINDOW:
+        if (wp && hidden) {
+            hidden = false;
+            SetTimer(window, monitorTimer, 700, nullptr);
+            scan();
+        }
+        break;
     case WM_SETTINGCHANGE:
         if (wp == SPI_SETCLIENTAREAANIMATION) {
             reducedMotion = motionDisabled();
@@ -480,6 +526,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
+        if (hidden && wp != processTimer)
+            return 0;
         switch (wp) {
         case monitorTimer:
             refresh();
@@ -521,15 +569,16 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_POWERBROADCAST:
-        if (wp == PBT_APMRESUMEAUTOMATIC)
+        if (!hidden && wp == PBT_APMRESUMEAUTOMATIC)
             SetTimer(window, scanTimer, 1800, nullptr);
         return TRUE;
     case WM_DEVICECHANGE:
-        if (wp == DBT_DEVNODES_CHANGED)
+        if (!hidden && wp == DBT_DEVNODES_CHANGED)
             SetTimer(window, scanTimer, 800, nullptr);
         return TRUE;
     case refreshHardware:
-        SetTimer(window, scanTimer, 400, nullptr);
+        if (!hidden)
+            SetTimer(window, scanTimer, 400, nullptr);
         return 0;
     case showSetup:
         change(Page::settings);
@@ -542,8 +591,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             TrackMouseEvent(&track);
             animate();
         }
-        if (pressed >= 0 && pressed < int(controls.size())) {
-            auto a = controls[pressed].action;
+        if (pressed) {
+            auto a = pressed.action;
             if (a == Action::knob)
                 gain(startGain + float(startY - y) / 180);
             else if (dragAction(a))
@@ -553,18 +602,18 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            SetCursor(LoadCursorW(nullptr, hover >= 0 ? IDC_HAND : IDC_ARROW));
+            SetCursor(LoadCursorW(nullptr, hover ? IDC_HAND : IDC_ARROW));
             return TRUE;
         }
         break;
     case WM_MOUSELEAVE:
-        hover = -1;
+        hover = {};
         animate();
         return 0;
     case WM_LBUTTONDOWN:
-        focus = -1;
+        focus = {};
         pressed = hit(x, y);
-        if (pressed < 0) {
+        if (!pressed) {
             if (y < 48)
                 SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
             return 0;
@@ -572,23 +621,23 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         SetCapture(window);
         startY = y;
         startGain = audio.gain;
-        if (auto a = controls[pressed].action; a == Action::left || a == Action::right)
+        if (auto a = pressed.action; a == Action::left || a == Action::right)
             gain(float(x - 77) / 384, channel(a));
         animate();
         return 0;
     case WM_LBUTTONUP: {
-        int id = pressed;
-        pressed = -1;
+        auto down = pressed;
+        pressed = {};
         if (GetCapture() == window)
             ReleaseCapture();
-        if (id >= 0 && id == hit(x, y))
-            command(controls[id]);
+        if (down && down == hit(x, y))
+            command(down);
         else
             animate();
         return 0;
     }
     case WM_CAPTURECHANGED:
-        pressed = -1;
+        pressed = {};
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     case WM_MOUSEWHEEL: {
@@ -596,8 +645,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (page == Page::selectDevice) {
             listOffset = std::clamp(listOffset - step, 0, std::max(0, int(hardware.size()) - 6));
             InvalidateRect(window, nullptr, FALSE);
-        } else if (hover >= 0 && hover < int(controls.size()) && dragAction(controls[hover].action)) {
-            auto c = channel(controls[hover].action);
+        } else if (hover && dragAction(hover.action)) {
+            auto c = channel(hover.action);
             gain((c < 0 ? audio.gain : audio.levels[c]) + step * .01f, c);
         }
         return 0;
@@ -605,25 +654,33 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) {
             if (page == Page::mixer)
-                DestroyWindow(window);
+                SendMessageW(window, WM_CLOSE, 0, 0);
             else
                 change(Page::mixer);
-        } else if (wp == VK_TAB && !controls.empty()) {
-            int delta = GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
-            int count = int(controls.size());
-            do {
-                focus = (focus + delta + count) % count;
-            } while (!controls[focus].enabled);
-            InvalidateRect(window, nullptr, FALSE);
-        } else if (focus >= 0 && focus < int(controls.size())) {
-            auto c = controls[focus];
-            if (wp == VK_SPACE || wp == VK_RETURN)
-                command(c);
-            if (dragAction(c.action) && wp >= VK_LEFT && wp <= VK_DOWN) {
-                int target = channel(c.action);
-                gain((target < 0 ? audio.gain : audio.levels[target]) +
-                         ((wp == VK_UP || wp == VK_RIGHT) ? .01f : -.01f),
-                     target);
+        } else {
+            auto it = std::find(controls.begin(), controls.end(), focus);
+            if (wp == VK_TAB && !controls.empty()) {
+                const bool reverse = GetKeyState(VK_SHIFT) < 0;
+                for (size_t i = 0; i < controls.size(); ++i) {
+                    if (reverse)
+                        it = (it == controls.begin() ? controls.end() : it) - 1;
+                    else
+                        it = it == controls.end() || it + 1 == controls.end() ? controls.begin() : it + 1;
+                    if (it->enabled) {
+                        focus = *it;
+                        break;
+                    }
+                }
+                InvalidateRect(window, nullptr, FALSE);
+            } else if (it != controls.end() && it->enabled) {
+                if (wp == VK_SPACE || wp == VK_RETURN)
+                    command(*it);
+                else if (dragAction(it->action) && wp >= VK_LEFT && wp <= VK_DOWN) {
+                    int target = channel(it->action);
+                    gain((target < 0 ? audio.gain : audio.levels[target]) +
+                             ((wp == VK_UP || wp == VK_RIGHT) ? .01f : -.01f),
+                         target);
+                }
             }
         }
         return 0;

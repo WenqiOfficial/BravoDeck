@@ -23,6 +23,7 @@ enum class Job
 };
 enum class Action
 {
+    none,
     minimize,
     close,
     options,
@@ -58,6 +59,7 @@ struct Control {
     Action action{};
     int value{};
     bool enabled{};
+    explicit operator bool() const { return enabled; }
     bool operator==(const Control& other) const { return action == other.action && value == other.value; }
 };
 
@@ -88,16 +90,18 @@ struct Panel {
     std::vector<Device> hardware;
     Device selected;
     Endpoint audio;
-    bool input{}, capture{}, startup{}, automatic{}, reducedMotion{};
+    bool input{}, capture{}, linked{true}, outputActive{}, startup{}, automatic{}, reducedMotion{};
     Asio asio;
     wstring version;
     Page page{Page::mixer};
     HANDLE process{};
+    ULONGLONG jobStarted{};
+    bool hidden{};
     Job job{};
     wstring message;
     bool error{};
     std::vector<Control> controls;
-    int hover{-1}, pressed{-1}, focus{-1};
+    Control hover, pressed, focus;
     int listOffset{};
     int startY{};
     float startGain{};
@@ -121,7 +125,7 @@ struct Panel {
     void tickMeter();
     void pollJob();
     void gain(float value, int channel = -1);
-    int hit(int x, int y) const;
+    Control hit(int x, int y) const;
     LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
 };
 
