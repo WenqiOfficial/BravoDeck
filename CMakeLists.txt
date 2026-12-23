@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.23)
-project(BravoDeck VERSION 0.1.0 LANGUAGES CXX RC)
+project(BravoDeck VERSION 0.2.0 LANGUAGES CXX RC)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Use MSVC and the Windows x64 SDK")
 endif()
