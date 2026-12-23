@@ -10,7 +10,7 @@
 
 ## 开始使用
 
-系统要求为 Windows 10 2004 或更高版本，x64。已有 BRAVO-HD 的用户解压便携版后运行 `BravoDeck.exe` 即可。安装版提供开始菜单入口及卸载功能。
+系统要求为 Windows 10 2004 或更高版本，x64。已有 BRAVO-HD 的用户解压便携版后运行 `BravoDeck.exe` 即可。安装版提供开始菜单入口及卸载功能。从 0.2.1 安装器开始，升级时确认版本与目录并点击「更新」，安装器会自动关闭原程序并覆盖安装。
 
 首次安装原厂驱动时，在齿轮菜单中点击「官方驱动安装」。程序从 Fosi 支持页获取 SK02 驱动包，校验后打开 SaviAudio 安装向导。离线安装可以直接选择本地原始 ZIP 或 MSI。驱动与 ASIO 由原厂安装包提供，使用独立的授权条款。[快速开始](docs/QuickStart.md) · [Fosi 支持页](https://support.fosiaudio.com/products/sk02)
 
