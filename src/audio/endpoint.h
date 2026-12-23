@@ -9,7 +9,8 @@
 namespace deck {
 using Microsoft::WRL::ComPtr;
 constexpr std::array rates{32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000};
-bool hasOutput(const wstring& device);
+enum class OutputState { active, inactive, missing, unknown };
+OutputState outputState(const wstring& device);
 struct Format {
     int rate{}, bits{}, channels{};
     bool operator==(const Format&) const = default;

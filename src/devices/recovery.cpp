@@ -106,20 +106,25 @@ int restart(const wstring& id) {
                         &si, &pi))
         return int(GetLastError());
     CloseHandle(pi.hThread);
-    DWORD code = ERROR_TIMEOUT;
-    if (WaitForSingleObject(pi.hProcess, 30000) == WAIT_OBJECT_0)
-        GetExitCodeProcess(pi.hProcess, &code);
+    // This worker owns the recovery mutex until pnputil really exits.
+    DWORD code{};
+    if (WaitForSingleObject(pi.hProcess, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(pi.hProcess, &code))
+        code = GetLastError();
     CloseHandle(pi.hProcess);
     return int(code);
 }
 
 bool unhealthy(const wstring& id) {
     for (const auto& item : devices()) {
-        if (item.id != id || item.problem == CM_PROB_DISABLED || item.problem == CM_PROB_HARDWARE_DISABLED)
+        if (item.id != id || !item.statusKnown || item.problem == CM_PROB_DISABLED ||
+            item.problem == CM_PROB_HARDWARE_DISABLED)
             continue;
         if (readAsio().state != 0)
             return false;
-        return item.problem || !item.started || !hasOutput(id);
+        const auto output = outputState(id);
+        if (output == OutputState::unknown || output == OutputState::inactive)
+            return false;
+        return item.problem || !item.started || output == OutputState::missing;
     }
     return false;
 }
@@ -150,12 +155,24 @@ std::vector<Device> devices() {
         d.version = property(node, DEVPKEY_Device_DriverVersion);
         if (d.name.empty())
             d.name = property(node, DEVPKEY_Device_DeviceDesc);
-        ULONG status{};
-        if (CM_Get_DevNode_Status(&status, &d.problem, node, 0) == CR_SUCCESS)
+        ULONG status{}, problem{};
+        d.statusKnown = CM_Get_DevNode_Status(&status, &problem, node, 0) == CR_SUCCESS;
+        if (d.statusKnown) {
             d.started = (status & DN_STARTED) != 0;
+            if (status & DN_HAS_PROBLEM)
+                d.problem = problem;
+        }
         result.push_back(std::move(d));
     }
     return result;
+}
+
+Device selectDevice(const std::vector<Device>& available, const wstring& wanted) {
+    if (wanted.empty())
+        return available.size() == 1 ? available.front() : Device{};
+    auto found = std::find_if(available.begin(), available.end(),
+                              [&](const Device& d) { return d.id == wanted; });
+    return found != available.end() ? *found : Device{};
 }
 
 int recover(const wstring& id, bool cycle) {
@@ -179,7 +196,7 @@ int recover(const wstring& id, bool cycle) {
         result = ERROR_NOT_READY;
         Sleep(1000);
         for (int i = 0; i < 20; ++i) {
-            if (hasOutput(id)) {
+            if (outputState(id) == OutputState::active) {
                 result = ERROR_SUCCESS;
                 break;
             }
@@ -207,9 +224,9 @@ int checkAfterResume() {
     HANDLE job = launch(L"--auto-restart \"" + id + L"\"", true);
     if (!job)
         return int(GetLastError());
-    DWORD code = ERROR_TIMEOUT;
-    if (WaitForSingleObject(job, 50000) == WAIT_OBJECT_0)
-        GetExitCodeProcess(job, &code);
+    DWORD code{};
+    if (WaitForSingleObject(job, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(job, &code))
+        code = GetLastError();
     CloseHandle(job);
     return int(code);
 }

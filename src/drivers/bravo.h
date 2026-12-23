@@ -29,6 +29,8 @@ struct Asio {
     wstring summary() const;
 };
 Asio readAsio();
-bool setAsio(int depth, int delay);
+enum class AsioResult { saved, busy, failed, conflict };
+// Zero leaves that preference untouched, including non-standard vendor defaults.
+AsioResult setAsio(int depth, int delay);
 wstring asioVersion();
 } // namespace deck

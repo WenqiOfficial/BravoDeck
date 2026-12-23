@@ -13,32 +13,46 @@ namespace {
 constexpr PROPERTYKEY backingDevice{
     {0xb3f8fa53, 0x0004, 0x438e, {0x90, 0x03, 0x51, 0xa4, 0x6e, 0x13, 0x9b, 0xfc}}, 2};
 
-ComPtr<IMMDevice> findEndpoint(const wstring& id, EDataFlow flow) {
+OutputState findEndpoint(const wstring& id, EDataFlow flow, ComPtr<IMMDevice>& endpoint) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDeviceCollection> list;
     UINT count{};
     if (id.empty() ||
         FAILED(
             CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
-        FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &list)) ||
+        FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED |
+                                                       DEVICE_STATE_UNPLUGGED, &list)) ||
         FAILED(list->GetCount(&count)))
-        return {};
+        return OutputState::unknown;
+    auto result = OutputState::missing;
     for (UINT i = 0; i < count; ++i) {
         ComPtr<IMMDevice> item;
         ComPtr<IPropertyStore> store;
-        if (FAILED(list->Item(i, &item)) || FAILED(item->OpenPropertyStore(STGM_READ, &store)))
+        if (FAILED(list->Item(i, &item)) || FAILED(item->OpenPropertyStore(STGM_READ, &store))) {
+            result = OutputState::unknown;
             continue;
+        }
         PROPVARIANT value{};
         bool match = false;
-        if (SUCCEEDED(store->GetValue(backingDevice, &value)) && value.vt == VT_LPWSTR) {
+        if (FAILED(store->GetValue(backingDevice, &value)))
+            result = OutputState::unknown;
+        else if (value.vt == VT_LPWSTR && value.pwszVal) {
             auto usb = wcsstr(value.pwszVal, L"USB\\");
             match = usb && !_wcsicmp(usb, id.c_str());
         }
         PropVariantClear(&value);
-        if (match)
-            return item;
+        if (!match)
+            continue;
+        DWORD state{};
+        if (FAILED(item->GetState(&state)))
+            return OutputState::unknown;
+        if (state == DEVICE_STATE_ACTIVE) {
+            endpoint = std::move(item);
+            return OutputState::active;
+        }
+        result = OutputState::inactive;
     }
-    return {};
+    return result;
 }
 
 Format current(IMMDevice* device) {
@@ -86,13 +100,14 @@ WAVEFORMATEXTENSIBLE pcm(int rate, int depth, int container, int channels) {
 }
 } // namespace
 
-bool hasOutput(const wstring& id) {
-    return findEndpoint(id, eRender) != nullptr;
+OutputState outputState(const wstring& id) {
+    ComPtr<IMMDevice> endpoint;
+    return findEndpoint(id, eRender, endpoint);
 }
 
 void Endpoint::connect(const wstring& id, bool input) {
     *this = Endpoint{};
-    device = findEndpoint(id, input ? eCapture : eRender);
+    findEndpoint(id, input ? eCapture : eRender, device);
     if (!device)
         return;
     wchar_t* key{};

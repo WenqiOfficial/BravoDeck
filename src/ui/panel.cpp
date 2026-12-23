@@ -95,13 +95,10 @@ void MeterFlip::advance(Clock::time_point now) {
 void Panel::scan(const wstring& device) {
     auto wanted = device.empty() ? preferred() : device;
     hardware = devices();
-    selected = {};
-    auto found = std::find_if(hardware.begin(), hardware.end(), [&](auto& d) { return d.id == wanted; });
-    if (found != hardware.end())
-        selected = *found;
-    else if (!hardware.empty() &&
-             (wanted.empty() || (hardware.size() == 1 && !process && !number(settings, L"AutoRecover"))))
-        selected = hardware.front();
+    auto next = selectDevice(hardware, wanted);
+    if (selected.id != next.id && (page == Page::recovery || page == Page::levels))
+        change(Page::mixer);
+    selected = std::move(next);
     if (!device.empty()) {
         if (device == selected.id) {
             if (!save(L"Device", device))
@@ -240,13 +237,23 @@ void Panel::command(Control c) {
     case Action::asioBit:
     case Action::buffer:
     case Action::preset: {
-        int bits = a == Action::asioBit ? v : asio.bits;
+        int bits = a == Action::asioBit ? v : 0;
         if (a == Action::preset)
             bits = v == 5 ? 24 : 32;
-        if (!setAsio(bits, a == Action::asioBit ? asio.delay : v))
-            notify(L"设置未生效，请停止 ASIO 播放后重试", true);
-        else
+        switch (setAsio(bits, a == Action::asioBit ? 0 : v)) {
+        case AsioResult::busy:
+            notify(L"请先释放 ASIO 音频流", true);
+            break;
+        case AsioResult::conflict:
+            notify(L"ASIO 状态已变化，请核对位深和缓冲", true);
+            break;
+        case AsioResult::failed:
+            notify(L"ASIO 偏好保存失败", true);
+            break;
+        case AsioResult::saved:
             notify(L"已保存，下一次启动 ASIO 音频流时生效");
+            break;
+        }
         refresh();
         break;
     }

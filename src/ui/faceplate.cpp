@@ -664,9 +664,7 @@ int exportPanel(const wchar_t* file) {
     p.hardware = devices();
     auto wanted = preferred();
     if (!p.hardware.empty()) {
-        auto chosen =
-            std::find_if(p.hardware.begin(), p.hardware.end(), [&](auto& d) { return d.id == wanted; });
-        p.selected = chosen == p.hardware.end() ? p.hardware.front() : *chosen;
+        p.selected = selectDevice(p.hardware, wanted);
         p.audio.connect(p.selected.id);
         Endpoint recording;
         recording.connect(p.selected.id, true);
