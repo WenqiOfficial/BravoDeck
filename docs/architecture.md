@@ -32,6 +32,10 @@ WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后触发后台扫描。�
 
 ## 恢复状态
 
-开启自动恢复后，登录或唤醒延时 8 秒检查首选设备，4 秒后再次确认。设备离线、被主动禁用、状态未知或 ASIO 已加载时跳过。请求提权后，执行进程再次检查目标与故障状态。每轮最多重启一次。实例 ID 按完整字符串匹配，忽略字母大小写，执行时使用当前枚举值。手动 USB 重置先找到复合设备父节点与所在集线器，逐端口匹配驱动键。找不到准确目标时返回错误。恢复进程等待 pnputil 退出后再检查输出端点，检查约持续 10 秒，期间继续持有互斥锁。
+开启自动恢复后，登录或收到 [PBT_APMRESUMEAUTOMATIC](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumeautomatic) 时，托盘延时 8 秒检查首选设备。用户返回时可能收到的第二种通知不重复安排检查。持续故障在 4 秒后复核一次。提权进程取得恢复锁后再次读取首选设备和当前状态。每轮最多重启一次。
+
+设备离线、被禁用、状态未知或 ASIO 已加载时跳过。只有发现设备未启动、报告故障或缺少输出端点时，才检查匹配该实例的活动播放和录音端点。通过 [IAudioSessionEnumerator](https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nn-audiopolicy-iaudiosessionenumerator) 获取会话快照，检测到运行中的会话或查询失败均跳过自动操作。若其他活动端点身份不可读，也保守跳过。快照不能排除刚创建的流，不采集音频，也不按峰值判断设备是否故障。
+
+设备属性只去掉已知的 `{1}.` 前缀，完整实例 ID 忽略大小写匹配。手动 USB 重置先找到复合设备父节点与所在集线器，逐端口匹配驱动键。找不到准确目标时返回错误。重启命令结束或端口重置返回后，恢复进程持锁等待约 10 秒，按原 ID 重新定位设备节点。节点已启动、没有报告故障且 Windows 输出端点可用时才报告就绪。
 
 [Windows 设备格式](https://learn.microsoft.com/windows/win32/coreaudio/device-formats) · [端口重置](https://learn.microsoft.com/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port) · [USB 重新枚举](https://learn.microsoft.com/windows-hardware/drivers/usbcon/how-to-recover-from-usb-pipe-errors)
