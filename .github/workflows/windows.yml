@@ -19,9 +19,9 @@ jobs:
           persist-credentials: false
       - name: Configure
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-      - name: Check device selection and recovery
+      - name: Check device selection, recovery and diagnostics
         run: |
-          cmake --build build --config Release --target device_selection_tests recovery_policy_tests
+          cmake --build build --config Release --target device_selection_tests recovery_policy_tests diagnostics_tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Compile and package

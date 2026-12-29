@@ -1,4 +1,5 @@
 #include "recovery_policy.h"
+#include "history.h"
 #include "drivers/bravo.h"
 #include <cfgmgr32.h>
 #include <winioctl.h>
@@ -184,7 +185,7 @@ int recover(const wstring& requested, RecoveryMode mode) {
     if (mode == RecoveryMode::automatic && !needsRecovery(device)) {
         ReleaseMutex(lock);
         CloseHandle(lock);
-        return ERROR_SUCCESS;
+        return skippedRecovery;
     }
     DEVINST node{};
     auto target = id;
@@ -222,6 +223,10 @@ int checkAfterResume() {
     if (WaitForSingleObject(job, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(job, &code))
         code = GetLastError();
     CloseHandle(job);
+    if (code == skippedRecovery)
+        return ERROR_SUCCESS;
+    if (code != ERROR_BUSY && !recordRecovery(RecoveryMode::automatic, code))
+        return code == ERROR_SUCCESS ? historyWriteFailed : recoveryAndHistoryFailed;
     return int(code);
 }
 } // namespace deck

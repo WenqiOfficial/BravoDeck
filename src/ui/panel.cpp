@@ -3,6 +3,7 @@
 #include <audioclient.h>
 #include <atomic>
 #include <thread>
+#include <optional>
 #include <cmath>
 #include <dbt.h>
 #include <windowsx.h>
@@ -13,10 +14,11 @@ struct DeviceScan {
     std::vector<Device> hardware;
     Device selected;
     EndpointInfo output, input;
+    std::optional<OutputCheck> check;
     wstring version;
     HRESULT result{};
 
-    void probe(const wstring& wanted) {
+    void probe(const wstring& wanted, bool diagnostics) {
         result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(result))
             return;
@@ -26,6 +28,8 @@ struct DeviceScan {
             output = probeEndpoint(selected.id, false);
             input = probeEndpoint(selected.id, true);
         }
+        if (diagnostics)
+            check = checkOutput(selected.id);
         version = asioVersion();
         CoUninitialize();
     }
@@ -36,6 +40,7 @@ constexpr UINT_PTR monitorTimer = 1, meterTimer = 2, motionTimer = 3, scanTimer 
                    processTimer = 6, flipTimer = 7;
 constexpr UINT refreshHardware = WM_APP + 12;
 constexpr UINT volumeChanged = WM_APP + 13, scanReady = WM_APP + 14;
+constexpr UINT defaultChanged = WM_APP + 16;
 int logical(int n, UINT dpi) {
     return MulDiv(n, 96, int(dpi));
 }
@@ -86,7 +91,11 @@ class Notifications final : public IMMNotificationClient, public IAudioEndpointV
     }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return changed(); }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return changed(); }
-    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole, LPCWSTR) override {
+        if (flow == eRender)
+            PostMessageW(window, defaultChanged, 0, 0);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY key) override {
         return IsEqualPropertyKey(key, PKEY_AudioEngine_DeviceFormat) ? changed() : S_OK;
     }
@@ -115,6 +124,28 @@ wstring codeText(DWORD code) {
     swprintf_s(text, L"  (0x%08lX)", code);
     return text;
 }
+
+bool copyText(HWND owner, const wstring& text) {
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory)
+        return false;
+    auto data = GlobalLock(memory);
+    if (!data) {
+        GlobalFree(memory);
+        return false;
+    }
+    memcpy(data, text.c_str(), bytes);
+    GlobalUnlock(memory);
+    if (OpenClipboard(owner)) {
+        bool transferred = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+        CloseClipboard();
+        if (transferred)
+            return true;
+    }
+    GlobalFree(memory);
+    return false;
+}
 } // namespace
 
 RECT scaled(RECT area, UINT dpi) {
@@ -138,14 +169,16 @@ void Panel::scan(const wstring& device) {
     pending = std::make_shared<DeviceScan>();
     auto wanted = requested.empty() ? preferred() : requested;
     try {
-        std::thread([work = pending, hwnd = window, wanted = std::move(wanted)] {
-            work->probe(wanted);
+        std::thread([work = pending, hwnd = window, wanted = std::move(wanted),
+                     diagnostics = page == Page::recovery] {
+            work->probe(wanted, diagnostics);
             work->ready = true;
             PostMessageW(hwnd, scanReady, 0, 0);
         }).detach();
     } catch (const std::system_error&) {
         pending.reset();
         requested.clear();
+        diagnosis = {};
         notify(L"无法启动设备扫描", true);
     }
 }
@@ -171,14 +204,19 @@ void Panel::finishScan() {
     auto device = std::move(requested);
     requested.clear();
     if (FAILED(result->result)) {
+        diagnosis = {};
         notify(L"音频服务初始化失败", true);
         return;
     }
     hardware = std::move(result->hardware);
     auto& next = result->selected;
     const bool switched = !sameDevice(selected.id, next.id);
-    if (switched && (page == Page::recovery || page == Page::levels))
+    if (switched && page == Page::levels)
         change(Page::mixer);
+    if (switched) {
+        cancelTest();
+        confirmation = Action::none;
+    }
     selected = std::move(next);
     if (!device.empty()) {
         if (sameDevice(device, selected.id)) {
@@ -204,6 +242,12 @@ void Panel::finishScan() {
     knob = audio.gain;
     asio = readAsio();
     version = std::move(result->version);
+    if (page == Page::recovery && result->check) {
+        if (test && (!selected.ready() || asio.state != 0 ||
+                     diagnosis.output.endpointId != result->check->endpointId))
+            cancelTest();
+        diagnosis = diagnose(selected, std::move(*result->check), asio, version);
+    }
     lastRefresh = GetTickCount64();
     startup = autoStart();
     automatic = number(settings, L"AutoRecover") != 0;
@@ -241,6 +285,9 @@ void Panel::notify(const wstring& text, bool failed) {
 }
 
 void Panel::change(Page target) {
+    cancelTest();
+    confirmation = Action::none;
+    diagnosis = {};
     page = target;
     controls.clear();
     hover = pressed = focus = {};
@@ -252,6 +299,10 @@ void Panel::change(Page target) {
     if (target == Page::settings) {
         startup = autoStart();
         automatic = number(settings, L"AutoRecover") != 0;
+    }
+    if (target == Page::recovery) {
+        tab = DiagnosticTab::status;
+        scan();
     }
     animate();
 }
@@ -268,6 +319,103 @@ void Panel::gain(float value, int c) {
     if (pressed || reducedMotion)
         knob = audio.gain;
     animate();
+}
+
+void Panel::diagnosePage(DiagnosticTab target) {
+    if (page != Page::recovery || tab == target)
+        return;
+    cancelTest();
+    confirmation = Action::none;
+    tab = target;
+    controls.clear();
+    focus = hover = pressed = {};
+    if (!process) {
+        message.clear();
+        error = false;
+    }
+    if (target == DiagnosticTab::history)
+        historyReadable = readHistory(history);
+    if (target == DiagnosticTab::listen)
+        scan();
+}
+
+void Panel::startTest(Side side) {
+    if (page != Page::recovery || tab != DiagnosticTab::listen || !diagnosis.ready ||
+        process || pending || test || testBlocker(diagnosis.output, asio.state))
+        return;
+    test = std::make_shared<Audition>(side);
+    try {
+        std::thread([work = test, hwnd = window, id = selected.id, endpoint = diagnosis.output.endpointId] {
+            const auto hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            work->result = FAILED(hr) ? hr : playTest(id, endpoint, *work);
+            if (SUCCEEDED(hr))
+                CoUninitialize();
+            work->done = true;
+            PostMessageW(hwnd, auditionFinished, 0, 0);
+        }).detach();
+        message.clear();
+        focus = {{}, Action::stopTest, 0, true};
+    } catch (const std::system_error&) {
+        test.reset();
+        notify(L"无法启动试听线程", true);
+    }
+}
+
+void Panel::cancelTest() {
+    if (test)
+        test->stop = true;
+}
+
+void Panel::finishTest() {
+    if (!test || !test->done)
+        return;
+    const auto work = std::move(test);
+    if (page != Page::recovery || tab != DiagnosticTab::listen) {
+        InvalidateRect(window, nullptr, FALSE);
+        return;
+    }
+    focus = {{}, Action::audition, int(work->side), true};
+    if (work->stop || work->result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        notify(L"已停止试听");
+    else if (work->result == AUDCLNT_E_DEVICE_IN_USE)
+        notify(L"设备状态已变化，请刷新并确认设备空闲", true);
+    else if (work->result == AUDCLNT_E_UNSUPPORTED_FORMAT)
+        notify(L"当前混音格式不支持试听", true);
+    else if (FAILED(work->result))
+        notify(L"试听失败，请检查所选输出" + codeText(work->result), true);
+    else
+        notify(work->side == Side::left ? L"左声道试听结束" : L"右声道试听结束");
+    if (FAILED(work->result) || pending || diagnosis.output.sessions.playback == Activity::playing)
+        scan();
+}
+
+void Panel::confirmAction() {
+    if (page != Page::recovery || tab != DiagnosticTab::history || process || test || pending)
+        return;
+    const auto action = confirmation;
+    confirmation = Action::none;
+    controls.clear();
+    focus = hover = {};
+    if (action == Action::clearHistory) {
+        bool cleared = clearHistory();
+        historyReadable = readHistory(history);
+        notify(cleared ? L"已清空恢复记录" : L"未能清空恢复记录", !cleared);
+        return;
+    }
+    if (selected.id.empty() || (action != Action::restart && action != Action::cycle))
+        return;
+    const bool cycle = action == Action::cycle;
+    auto args = wstring(cycle ? L"--cycle \"" : L"--restart \"") + selected.id + L"\"";
+    process = launch(args, true, window);
+    if (process) {
+        job = cycle ? Job::cycle : Job::restart;
+        jobStarted = GetTickCount64();
+        SetTimer(window, processTimer, 350, nullptr);
+        notify(L"正在等待声卡重新连接…");
+    } else {
+        bool cancelled = GetLastError() == ERROR_CANCELLED;
+        notify(cancelled ? L"已取消" : L"无法启动设备恢复", !cancelled);
+    }
 }
 
 void Panel::command(Control c) {
@@ -367,20 +515,45 @@ void Panel::command(Control c) {
     case Action::recovery:
         change(Page::recovery);
         break;
+    case Action::diagnosticTab:
+        diagnosePage(static_cast<DiagnosticTab>(v));
+        break;
+    case Action::refreshCheck:
+        if (page == Page::recovery && !test && !process) {
+            confirmation = Action::none;
+            scan();
+        }
+        break;
+    case Action::audition:
+        startTest(v == 0 ? Side::left : Side::right);
+        break;
+    case Action::stopTest:
+        cancelTest();
+        break;
+    case Action::copyReport:
+        if (page == Page::recovery && tab == DiagnosticTab::report && !pending && !diagnosis.report.empty()) {
+            if (copyText(window, diagnosis.text()))
+                notify(L"已复制上方诊断内容");
+            else
+                notify(L"无法访问剪贴板，请重试", true);
+        }
+        break;
     case Action::restart:
     case Action::cycle:
-        if (!process && !selected.id.empty()) {
-            bool cycle = a == Action::cycle;
-            auto args = wstring(cycle ? L"--cycle \"" : L"--restart \"") + selected.id + L"\"";
-            process = launch(args, true, window);
-            if (process) {
-                job = cycle ? Job::cycle : Job::restart;
-                jobStarted = GetTickCount64();
-                SetTimer(window, processTimer, 350, nullptr);
-                notify(L"正在等待声卡重新连接…");
-            } else
-                notify(GetLastError() == ERROR_CANCELLED ? L"已取消" : L"无法启动设备恢复", true);
+    case Action::clearHistory:
+        if (page == Page::recovery && tab == DiagnosticTab::history && !process && !test) {
+            confirmation = a;
+            controls.clear();
+            focus = hover = {};
         }
+        break;
+    case Action::cancelConfirm:
+        confirmation = Action::none;
+        controls.clear();
+        focus = hover = {};
+        break;
+    case Action::confirm:
+        confirmAction();
         break;
     case Action::startup:
         if (!setAutoStart(!startup))
@@ -440,9 +613,14 @@ void Panel::pollJob() {
     process = nullptr;
     KillTimer(window, processTimer);
     jobStarted = 0;
+    bool saved = true;
+    if ((job == Job::restart || job == Job::cycle) && code != ERROR_BUSY) {
+        saved = recordRecovery(job == Job::restart ? RecoveryMode::restart : RecoveryMode::cycle, code);
+        historyReadable = readHistory(history);
+    }
     if (hidden) {
         if (auto tray = FindWindowW(trayClass, nullptr))
-            PostMessageW(tray, jobFinished, code, 0);
+            PostMessageW(tray, jobFinished, code, !saved);
         DestroyWindow(window);
         return;
     }
@@ -466,6 +644,8 @@ void Panel::pollJob() {
         notify(L"未找到目标设备或端口，请重新连接", true);
     else
         notify(L"设备尚未恢复，请检查 USB 连接" + codeText(code), true);
+    if (!saved)
+        notify(message + L" · 记录未保存", true);
     job = Job::none;
     scan();
 }
@@ -486,6 +666,8 @@ void Panel::refresh(bool force) {
     if (next != asio || changed) {
         const bool streamChanged = asio.running() != next.running() || asio.stream != next.stream;
         asio = std::move(next);
+        if (test && asio.state != 0)
+            cancelTest();
         if (streamChanged)
             resetMeter();
         if (knob != audio.gain)
@@ -598,6 +780,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return TRUE;
     case WM_CLOSE:
+        cancelTest();
         if (!process) {
             DestroyWindow(window);
             return 0;
@@ -648,6 +831,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         switch (wp) {
         case monitorTimer:
+            if (test && test->done)
+                finishTest();
             refresh();
             break;
         case meterTimer:
@@ -687,6 +872,11 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_POWERBROADCAST:
+        if (wp == PBT_APMSUSPEND) {
+            cancelTest();
+            if (confirmation != Action::none)
+                command({{}, Action::cancelConfirm, 0, true});
+        }
         if (!hidden && wp == PBT_APMRESUMEAUTOMATIC)
             SetTimer(window, scanTimer, 1800, nullptr);
         return TRUE;
@@ -698,6 +888,13 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (!hidden)
             SetTimer(window, scanTimer, 400, nullptr);
         return 0;
+    case defaultChanged:
+        if (!hidden && page == Page::recovery)
+            SetTimer(window, scanTimer, 400, nullptr);
+        return 0;
+    case auditionFinished:
+        finishTest();
+        return 0;
     case scanReady:
         if (!hidden)
             finishScan();
@@ -705,6 +902,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case volumeChanged:
         if (!hidden && audio.refreshVolume())
             animate();
+        if (!hidden && page == Page::recovery)
+            SetTimer(window, scanTimer, 400, nullptr);
         return 0;
     case showSetup:
         change(Page::settings);
@@ -779,7 +978,13 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) {
-            if (page == Page::mixer)
+            if (lp & (1LL << 30))
+                return 0;
+            if (test)
+                cancelTest();
+            else if (confirmation != Action::none)
+                command({{}, Action::cancelConfirm, 0, true});
+            else if (page == Page::mixer)
                 SendMessageW(window, WM_CLOSE, 0, 0);
             else
                 change(Page::mixer);
@@ -799,7 +1004,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 InvalidateRect(window, nullptr, FALSE);
             } else if (it != controls.end() && it->enabled) {
-                if (wp == VK_SPACE || wp == VK_RETURN)
+                if ((wp == VK_SPACE || wp == VK_RETURN) && !(lp & (1LL << 30)))
                     command(*it);
                 else if (dragAction(it->action) && wp >= VK_LEFT && wp <= VK_DOWN) {
                     int target = channel(it->action);
@@ -811,6 +1016,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_DESTROY:
+        cancelTest();
         audio.bind({});
         if (process)
             CloseHandle(process);

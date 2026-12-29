@@ -7,9 +7,9 @@
 | 目录 | 职责 | 主要入口 |
 | --- | --- | --- |
 | src/app | 托盘、启动项、子进程及安装入口 | main.cpp |
-| src/audio | Windows 端点匹配、格式探测、音量与电平 | Endpoint |
+| src/audio | Windows 端点匹配、格式、音量、电平和声道试听 | Endpoint、checkOutput、playTest |
 | src/drivers | 原厂 ASIO 状态、偏好与版本 | readAsio、setAsio |
-| src/devices | 设备枚举、异常判断与恢复 | devices、recover |
+| src/devices | 设备枚举、诊断、恢复和操作记录 | devices、diagnose、recover、recordRecovery |
 | src/ui | 交互状态、输入与 GDI 绘制 | Panel、Face |
 | resources | 清单、版本、图标及嵌入式原厂安装流程 | app.rc.in |
 | packaging、scripts | 当前用户或所有用户安装、便携打包及摘要 | BravoDeck.iss、package.ps1 |
@@ -30,6 +30,16 @@ WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后触发后台扫描。�
 
 悬停、旋钮、翻板和页面过渡使用短时定时器，动画结束后停止。系统关闭窗口动画时直接显示最终状态。电平表与 ASIO 详情共用一块翻板，按单调时钟推进约 280 ms，切换方向时从当前角度折返。翻转只重绘 359 × 68 逻辑像素，在现有绘制缓冲区内缩放。进程不接管播放数据或改变播放器的音频线程优先级。
 
+## 诊断和试听
+
+打开「诊断与恢复」、切换到试听或手动刷新时，面板在后台扫描中按所选实例读取输出端点、共享格式、默认多媒体和通信角色、静音状态、峰值及会话。设备变更、默认输出变更和音量通知也会触发合并后的复查。托盘没有增加定时查询。显示的时间为快照生成时间，ASIO 状态是驱动全局值。
+
+诊断报告由固定字段生成。设备型号只允许已识别的 SK02、通用 USB Audio 或未选择。版本只接受长度受限的数字和点。预览和剪贴板从同一份字段列表取值。输出端点 ID 仅供程序内部精确寻址。
+
+试听线程重新核对实例、端点 ID、Windows 会话、音量状态与 ASIO，按 ID 打开 [WASAPI 共享输出](https://learn.microsoft.com/en-us/windows/win32/coreaudio/rendering-a-stream)。只接受双声道 32 位浮点混音格式，指定了声道掩码时须为前左和前右。每次生成单侧 500 Hz、0.7 秒的正弦信号，峰值约 −36 dBFS，首尾各 30 ms 线性渐变。实际听感音量取决于耳放和耳机。
+
+线程只在试听期间工作，按可用帧数填充缓冲，另一声道置零。播放循环最多等待 2.5 秒。停止、Esc、切页、关闭和休眠会请求中止。目标失效时不改用默认输出。会话检查反映启动前的瞬时状态，无法排除稍后加入的其他播放流。
+
 ## 恢复状态
 
 开启自动恢复后，登录或收到 [PBT_APMRESUMEAUTOMATIC](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumeautomatic) 时，托盘延时 8 秒检查首选设备。用户返回时可能收到的第二种通知不重复安排检查。持续故障在 4 秒后复核一次。提权进程取得恢复锁后再次读取首选设备和当前状态。每轮最多重启一次。
@@ -37,5 +47,7 @@ WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后触发后台扫描。�
 设备离线、被禁用、状态未知或 ASIO 已加载时跳过。只有发现设备未启动、报告故障或缺少输出端点时，才检查匹配该实例的活动播放和录音端点。通过 [IAudioSessionEnumerator](https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nn-audiopolicy-iaudiosessionenumerator) 获取会话快照，检测到运行中的会话或查询失败均跳过自动操作。若其他活动端点身份不可读，也保守跳过。快照不能排除刚创建的流，不采集音频，也不按峰值判断设备是否故障。
 
 设备属性只去掉已知的 `{1}.` 前缀，完整实例 ID 忽略大小写匹配。手动 USB 重置先找到复合设备父节点与所在集线器，逐端口匹配驱动键。找不到准确目标时返回错误。重启命令结束或端口重置返回后，恢复进程持锁等待约 10 秒，按原 ID 重新定位设备节点。节点已启动、没有报告故障且 Windows 输出端点可用时才报告就绪。
+
+手动恢复和清空历史需要二次确认，确认按钮与原操作按钮错开以防双击。面板或唤醒检查进程以当前用户身份将最近五条结果写入 `HKCU\Software\BravoDeck` 下的 `RecoveryHistoryV1`。每项只含 UTC 时间、操作类型和结果码，所有设备共用。自动复核后跳过的重启不生成成功记录。清空和追加共用短时互斥锁，损坏的记录可在界面中手动清空。
 
 [Windows 设备格式](https://learn.microsoft.com/windows/win32/coreaudio/device-formats) · [端口重置](https://learn.microsoft.com/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_hub_cycle_port) · [USB 重新枚举](https://learn.microsoft.com/windows-hardware/drivers/usbcon/how-to-recover-from-usb-pipe-errors)
