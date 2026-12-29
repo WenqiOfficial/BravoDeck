@@ -29,7 +29,7 @@
 - ASIO 直出绕过 Windows 软件峰值表。面板通过 `IAudioMeterInformation::QueryHardwareSupport` 判断端点是否支持硬件电平。SK02 直出期间显示实际缓冲信息，其他具备硬件峰值表的型号仍需真机验证。[Windows 峰值表接口](https://learn.microsoft.com/windows/win32/api/endpointvolume/nn-endpointvolume-iaudiometerinformation)
 - 自动检测依据即插即用状态和活动端点。端点正常但模拟输出无声时，请使用手动恢复。USB 端口重置会同时重新枚举同一复合设备的其他接口。
 
-## 0.3.0 候选版验证范围
+## 0.3.0 验证范围
 
 - 在一台 SK02 上只读核对。Windows 共享输出为 192 kHz、32 bit、双声道，默认多媒体和通信都指向此设备。采样时 Windows 已静音，有活动播放会话，未发现活动录音端点，ASIO 待机，试听被阻止。受限环境无法读取播放会话时同样不能试听。
 - 在内存中检查 11 档采样率的声道隔离、幅度、渐变、分块一致性和尾部静音。模拟 WASAPI 设备以 48 kHz 接收 33600 帧，验证中途停止、格式不支持、设备失效、异常缓冲、启动失败和停滞超时。
