@@ -41,6 +41,6 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
 打包脚本会先编译 `build/Release/BravoDeck.exe`，首次运行时下载并校验固定版本的 Inno Setup 工具包，在 `dist` 生成安装程序、便携 ZIP 和 SHA-256 校验文件。可用 `-BuildDir` 指向本项目的其他 CMake 构建目录，用 `-OutputDir` 单独存放测试包。
 
-[架构与交互](docs/architecture.md) · [维护和发布](docs/maintenance.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [版本历史](CHANGELOG.md)
+[架构与交互](docs/architecture.md) · [迭代计划](docs/roadmap.md) · [维护和发布](docs/maintenance.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [版本历史](CHANGELOG.md)
 
 BravoDeck 是独立社区项目。自有代码与图标采用 [MIT](LICENSE) 许可。产品名称与商标归各自所有者所有。
