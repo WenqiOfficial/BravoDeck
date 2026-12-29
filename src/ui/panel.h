@@ -1,5 +1,8 @@
 #pragma once
 #include "audio/endpoint.h"
+#include "audio/audition.h"
+#include "devices/diagnostics.h"
+#include "devices/history.h"
 #include "devices/recovery.h"
 #include "drivers/bravo.h"
 #include <chrono>
@@ -24,6 +27,7 @@ enum class Job
     cycle,
     install
 };
+enum class DiagnosticTab { status, listen, history, report };
 enum class Action
 {
     none,
@@ -47,6 +51,14 @@ enum class Action
     left,
     right,
     recovery,
+    diagnosticTab,
+    refreshCheck,
+    audition,
+    stopTest,
+    copyReport,
+    clearHistory,
+    cancelConfirm,
+    confirm,
     restart,
     cycle,
     startup,
@@ -118,6 +130,12 @@ struct Panel {
     ULONGLONG jobStarted{};
     bool hidden{};
     Job job{};
+    DiagnosticTab tab{DiagnosticTab::status};
+    Diagnosis diagnosis;
+    RecoveryHistory history;
+    bool historyReadable{};
+    Action confirmation{Action::none};
+    std::shared_ptr<Audition> test;
     wstring message;
     bool error{};
     std::vector<Control> controls;
@@ -141,6 +159,11 @@ struct Panel {
     void notify(const wstring& text, bool failed = false);
     void animate();
     void command(Control control);
+    void diagnosePage(DiagnosticTab target);
+    void startTest(Side side);
+    void cancelTest();
+    void finishTest();
+    void confirmAction();
     void refresh(bool force = false);
     bool asioOutput() const;
     bool showMeter() const { return !meterFailed && audio.metered(asioOutput()); }
