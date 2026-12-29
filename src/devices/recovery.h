@@ -1,17 +1,15 @@
 #pragma once
 #include "app/platform.h"
+#include "identity.h"
 
 namespace deck {
-inline bool sameDevice(const wstring& a, const wstring& b) {
-    return CompareStringOrdinal(a.data(), int(a.size()), b.data(), int(b.size()), TRUE) == CSTR_EQUAL;
-}
-
 struct Device {
     wstring id, name, version;
     ULONG problem{};
     bool started{};
     bool bravoDriver{};
     bool statusKnown{};
+    bool ready() const { return !id.empty() && statusKnown && started && !problem; }
     bool isSk02() const;
 };
 std::vector<Device> devices();
@@ -26,7 +24,7 @@ inline Device selectDevice(const std::vector<Device>& available, const wstring& 
     return {};
 }
 
-int recover(const wstring& id, bool cycle);
-int autoRestart(const wstring& id);
+enum class RecoveryMode { restart, cycle, automatic };
+int recover(const wstring& id, RecoveryMode mode);
 int checkAfterResume();
 } // namespace deck
