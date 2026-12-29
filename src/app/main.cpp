@@ -1,5 +1,6 @@
 #include "platform.h"
 #include "ui/panel.h"
+#include "devices/history.h"
 #include <objbase.h>
 
 namespace deck {
@@ -79,7 +80,8 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         show(msg == showSetup);
         return 0;
     case jobFinished:
-        trayIcon(hwnd, NIM_MODIFY, wp ? L"后台操作未完成，请打开面板检查设备。" : L"后台操作已完成。");
+        trayIcon(hwnd, NIM_MODIFY, lp ? (wp ? L"设备恢复失败，记录未保存。" : L"输出端点已就绪，记录未保存。")
+                                     : wp ? L"后台操作未完成，请打开面板检查设备。" : L"后台操作已完成。");
         return 0;
     case iconEvent:
         if (lp == WM_LBUTTONUP)
@@ -118,7 +120,11 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetExitCodeProcess(checkJob, &code);
             CloseHandle(checkJob);
             checkJob = nullptr;
-            if (code)
+            if (code == historyWriteFailed)
+                trayIcon(hwnd, NIM_MODIFY, L"输出端点已就绪，但未能保存恢复记录。");
+            else if (code == recoveryAndHistoryFailed)
+                trayIcon(hwnd, NIM_MODIFY, L"设备恢复失败，未能保存恢复记录。");
+            else if (code)
                 trayIcon(hwnd, NIM_MODIFY, L"设备恢复未完成，请打开面板查看。");
         }
         return 0;

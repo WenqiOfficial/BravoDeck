@@ -110,9 +110,28 @@ OutputState outputState(const wstring& id) {
     return findEndpoint(id, eRender, endpoint);
 }
 
-// Only on a recovery candidate. Inspect every active render and capture endpoint
-// of this instance, without opening a stream or reading samples.
-bool sessionsIdle(const wstring& id) {
+namespace {
+Activity inspectSessions(IMMDevice* endpoint) {
+    ComPtr<IAudioSessionManager2> manager;
+    ComPtr<IAudioSessionEnumerator> sessions;
+    int size{};
+    if (FAILED(endpoint->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &manager)) ||
+        FAILED(manager->GetSessionEnumerator(&sessions)) || FAILED(sessions->GetCount(&size)))
+        return Activity::unknown;
+    for (int j = 0; j < size; ++j) {
+        ComPtr<IAudioSessionControl> session;
+        AudioSessionState state{};
+        if (FAILED(sessions->GetSession(j, &session)) || FAILED(session->GetState(&state)))
+            return Activity::unknown;
+        if (state == AudioSessionStateActive)
+            return Activity::playing;
+    }
+    return Activity::idle;
+}
+
+// Inspect every active interface of the target, including capture. An unreadable
+// endpoint identity can hide a second stream, so never infer idle in that case.
+Sessions inspectDevice(const wstring& id) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDeviceCollection> list;
     UINT count{};
@@ -120,31 +139,91 @@ bool sessionsIdle(const wstring& id) {
         FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
         FAILED(enumerator->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list)) ||
         FAILED(list->GetCount(&count)))
-        return false;
+        return {};
+    Sessions result{Activity::absent, Activity::absent};
     for (UINT i = 0; i < count; ++i) {
         ComPtr<IMMDevice> item;
         if (FAILED(list->Item(i, &item)))
-            return false;
+            return {};
         auto match = matchEndpoint(item.Get(), id);
         if (match == Match::unknown)
-            return false;
+            return {};
         if (match != Match::target)
             continue;
-        ComPtr<IAudioSessionManager2> manager;
-        ComPtr<IAudioSessionEnumerator> sessions;
-        int size{};
-        if (FAILED(item->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &manager)) ||
-            FAILED(manager->GetSessionEnumerator(&sessions)) || FAILED(sessions->GetCount(&size)))
-            return false;
-        for (int j = 0; j < size; ++j) {
-            ComPtr<IAudioSessionControl> session;
-            AudioSessionState state{};
-            if (FAILED(sessions->GetSession(j, &session)) || FAILED(session->GetState(&state)) ||
-                state == AudioSessionStateActive)
-                return false;
-        }
+        ComPtr<IMMEndpoint> endpoint;
+        EDataFlow flow{};
+        if (FAILED(item.As(&endpoint)) || FAILED(endpoint->GetDataFlow(&flow)) ||
+            (flow != eRender && flow != eCapture))
+            return {};
+        auto& activity = flow == eRender ? result.playback : result.recording;
+        auto next = inspectSessions(item.Get());
+        if (activity == Activity::absent || activity == Activity::idle || next == Activity::playing)
+            activity = next;
     }
-    return true;
+    return result;
+}
+
+Route route(IMMDeviceEnumerator* enumerator, ERole role, const wstring& selected) {
+    ComPtr<IMMDevice> endpoint;
+    auto hr = enumerator->GetDefaultAudioEndpoint(eRender, role, &endpoint);
+    if (hr == E_NOTFOUND)
+        return Route::none;
+    wchar_t* key{};
+    if (FAILED(hr) || FAILED(endpoint->GetId(&key)))
+        return Route::unknown;
+    const bool match = selected == key;
+    CoTaskMemFree(key);
+    return match ? Route::selected : Route::other;
+}
+
+VolumeState outputVolume(IMMDevice* endpoint) {
+    ComPtr<IAudioEndpointVolume> volume;
+    BOOL muted{};
+    float level{};
+    if (FAILED(endpoint->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &volume)) ||
+        FAILED(volume->GetMute(&muted)))
+        return VolumeState::unknown;
+    if (muted)
+        return VolumeState::muted;
+    if (FAILED(volume->GetMasterVolumeLevelScalar(&level)))
+        return VolumeState::unknown;
+    return level > 0 ? VolumeState::audibleLevel : VolumeState::zero;
+}
+} // namespace
+
+bool sessionsIdle(const wstring& id) {
+    return inspectDevice(id).idle();
+}
+
+OutputCheck checkOutput(const wstring& id) {
+    OutputCheck result;
+    if (id.empty())
+        return result;
+    ComPtr<IMMDevice> endpoint;
+    result.state = findEndpoint(id, eRender, endpoint);
+    result.sessions = inspectDevice(id);
+    if (result.state != OutputState::active)
+        return result;
+    wchar_t* key{};
+    if (FAILED(endpoint->GetId(&key))) {
+        result.state = OutputState::unknown;
+        return result;
+    }
+    result.endpointId = key;
+    CoTaskMemFree(key);
+    result.format = current(endpoint.Get());
+    result.volume = outputVolume(endpoint.Get());
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
+        result.multimedia = route(enumerator.Get(), eMultimedia, result.endpointId);
+        result.communications = route(enumerator.Get(), eCommunications, result.endpointId);
+    }
+    ComPtr<IAudioMeterInformation> meter;
+    float value{};
+    if (SUCCEEDED(endpoint->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter)) &&
+        SUCCEEDED(meter->GetPeakValue(&value)))
+        result.peak = value > 0 ? Peak::signal : Peak::quiet;
+    return result;
 }
 
 EndpointInfo probeEndpoint(const wstring& id, bool input) {

@@ -17,6 +17,28 @@ struct Format {
     bool operator==(const Format&) const = default;
 };
 
+enum class Activity { absent, idle, playing, unknown };
+struct Sessions {
+    Activity playback{Activity::unknown}, recording{Activity::unknown};
+    bool idle() const {
+        auto free = [](Activity a) { return a == Activity::idle || a == Activity::absent; };
+        return free(playback) && free(recording);
+    }
+};
+enum class Route { selected, other, none, unknown };
+enum class VolumeState { audibleLevel, muted, zero, unknown };
+enum class Peak { signal, quiet, unknown };
+struct OutputCheck {
+    OutputState state{OutputState::unknown};
+    wstring endpointId; // For exact routing of a user-requested test. Never exported.
+    Format format;
+    Sessions sessions;
+    Route multimedia{Route::unknown}, communications{Route::unknown};
+    VolumeState volume{VolumeState::unknown};
+    Peak peak{Peak::unknown};
+};
+OutputCheck checkOutput(const wstring& id);
+
 // Only plain device data crosses the boundary between the probe and UI COM apartments.
 struct EndpointInfo {
     wstring id;
