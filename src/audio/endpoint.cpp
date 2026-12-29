@@ -1,17 +1,31 @@
 #include "app/platform.h"
 #include <initguid.h>
 #include "endpoint.h"
+#include "devices/identity.h"
 #include "drivers/bravo.h"
 #include <audioclient.h>
+#include <audiopolicy.h>
 #include <algorithm>
 #include <ks.h>
 #include <ksmedia.h>
 
 namespace deck {
 namespace {
-// The Windows property store prefixes the backing device instance with "{1}.".
 constexpr PROPERTYKEY backingDevice{
     {0xb3f8fa53, 0x0004, 0x438e, {0x90, 0x03, 0x51, 0xa4, 0x6e, 0x13, 0x9b, 0xfc}}, 2};
+
+enum class Match { other, target, unknown };
+Match matchEndpoint(IMMDevice* item, const wstring& id) {
+    ComPtr<IPropertyStore> store;
+    if (FAILED(item->OpenPropertyStore(STGM_READ, &store)))
+        return Match::unknown;
+    PROPVARIANT value{};
+    Match result = Match::unknown;
+    if (SUCCEEDED(store->GetValue(backingDevice, &value)) && value.vt == VT_LPWSTR && value.pwszVal)
+        result = matchesBackingDevice(value.pwszVal, id) ? Match::target : Match::other;
+    PropVariantClear(&value);
+    return result;
+}
 
 OutputState findEndpoint(const wstring& id, EDataFlow flow, ComPtr<IMMDevice>& endpoint) {
     ComPtr<IMMDeviceEnumerator> enumerator;
@@ -27,21 +41,12 @@ OutputState findEndpoint(const wstring& id, EDataFlow flow, ComPtr<IMMDevice>& e
     auto result = OutputState::missing;
     for (UINT i = 0; i < count; ++i) {
         ComPtr<IMMDevice> item;
-        ComPtr<IPropertyStore> store;
-        if (FAILED(list->Item(i, &item)) || FAILED(item->OpenPropertyStore(STGM_READ, &store))) {
+        auto match = FAILED(list->Item(i, &item)) ? Match::unknown : matchEndpoint(item.Get(), id);
+        if (match == Match::unknown) {
             result = OutputState::unknown;
             continue;
         }
-        PROPVARIANT value{};
-        bool match = false;
-        if (FAILED(store->GetValue(backingDevice, &value)))
-            result = OutputState::unknown;
-        else if (value.vt == VT_LPWSTR && value.pwszVal) {
-            auto usb = wcsstr(value.pwszVal, L"USB\\");
-            match = usb && !_wcsicmp(usb, id.c_str());
-        }
-        PropVariantClear(&value);
-        if (!match)
+        if (match != Match::target)
             continue;
         DWORD state{};
         if (FAILED(item->GetState(&state)))
@@ -103,6 +108,43 @@ WAVEFORMATEXTENSIBLE pcm(int rate, int depth, int container, int channels) {
 OutputState outputState(const wstring& id) {
     ComPtr<IMMDevice> endpoint;
     return findEndpoint(id, eRender, endpoint);
+}
+
+// Only on a recovery candidate. Inspect every active render and capture endpoint
+// of this instance, without opening a stream or reading samples.
+bool sessionsIdle(const wstring& id) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDeviceCollection> list;
+    UINT count{};
+    if (id.empty() ||
+        FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
+        FAILED(enumerator->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list)) ||
+        FAILED(list->GetCount(&count)))
+        return false;
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> item;
+        if (FAILED(list->Item(i, &item)))
+            return false;
+        auto match = matchEndpoint(item.Get(), id);
+        if (match == Match::unknown)
+            return false;
+        if (match != Match::target)
+            continue;
+        ComPtr<IAudioSessionManager2> manager;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        int size{};
+        if (FAILED(item->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &manager)) ||
+            FAILED(manager->GetSessionEnumerator(&sessions)) || FAILED(sessions->GetCount(&size)))
+            return false;
+        for (int j = 0; j < size; ++j) {
+            ComPtr<IAudioSessionControl> session;
+            AudioSessionState state{};
+            if (FAILED(sessions->GetSession(j, &session)) || FAILED(session->GetState(&state)) ||
+                state == AudioSessionStateActive)
+                return false;
+        }
+    }
+    return true;
 }
 
 EndpointInfo probeEndpoint(const wstring& id, bool input) {

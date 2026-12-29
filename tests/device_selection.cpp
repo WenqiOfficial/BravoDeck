@@ -5,6 +5,18 @@ int main() {
     using namespace deck;
     const Device a{L"USB\\VID_262A&PID_0001&MI_01\\AB01", L"SK02"};
     const Device b{L"USB\\VID_262A&PID_0001&MI_01\\AB02", L"SK02"};
+    if (!usbInterface(a.id) || !usbInterface(L"usb\\vid_262a&pid_0001&mi_01\\ab01") ||
+        usbInterface(L"USB\\VID_262A&PID_0001\\SERIAL&MI_01") || usbInterface(L"USB\\")) {
+        std::fprintf(stderr, "Wrong composite USB interface\n");
+        return 1;
+    }
+    if (!matchesBackingDevice(L"{1}.usb\\vid_262a&pid_0001&mi_01\\ab01", a.id) ||
+        !matchesBackingDevice(a.id, a.id) || matchesBackingDevice(L"{1}." + b.id, a.id) ||
+        matchesBackingDevice(L"OTHER\\" + a.id, a.id) || matchesBackingDevice(a.id + L"0", a.id) ||
+        matchesBackingDevice(a.id.substr(0, a.id.size() - 1), a.id) || matchesBackingDevice(L"{1}.", L"")) {
+        std::fprintf(stderr, "Wrong backing device match\n");
+        return 1;
+    }
     struct Case {
         const char* scenario;
         std::vector<Device> attached;

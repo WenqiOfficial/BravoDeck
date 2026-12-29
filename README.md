@@ -22,7 +22,7 @@
 | 查看当前 ASIO 播放格式与缓冲 | SK02 直出时看左上数码屏，电平表翻面显示编码、缓冲帧数和时长 |
 | 快速切换低延迟、日常、稳定预设 | 设置页 |
 | 处理唤醒无声 | 设备恢复页，可重启所选声卡或重置 USB 端口 |
-| 登录与唤醒检查 | 设置页，默认关闭，实际重启需要管理员权限 |
+| 登录与唤醒检查 | 设置页，默认关闭。0.2.2 起检测到活动音频会话会跳过自动恢复。实际重启需要管理员权限 |
 
 ## 兼容性与性能
 
@@ -41,6 +41,6 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
 打包脚本会先编译 `build/Release/BravoDeck.exe`，首次运行时下载并校验固定版本的 Inno Setup 工具包，在 `dist` 生成安装程序、便携 ZIP 和 SHA-256 校验文件。可用 `-BuildDir` 指向本项目的其他 CMake 构建目录，用 `-OutputDir` 单独存放测试包。
 
-[架构与交互](docs/architecture.md) · [维护和发布](docs/maintenance.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [版本历史](CHANGELOG.md)
+[架构与交互](docs/architecture.md) · [迭代计划](docs/roadmap.md) · [维护和发布](docs/maintenance.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [版本历史](CHANGELOG.md)
 
 BravoDeck 是独立社区项目。自有代码与图标采用 [MIT](LICENSE) 许可。产品名称与商标归各自所有者所有。

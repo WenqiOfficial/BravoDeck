@@ -520,7 +520,7 @@ class Face {
                 const auto& item = p.hardware[i];
                 key(Action::device, 24, 122 + 55 * (i - p.listOffset), 527, 44,
                     item.name + L"    ·    " + item.id.substr(item.id.find_last_of(L'\\') + 1), i,
-                    p.selected.id == item.id, !p.process);
+                    sameDevice(p.selected.id, item.id), !p.process);
             }
             return;
         }
@@ -544,8 +544,16 @@ class Face {
         }
         section(24, 78, 528, L"设备恢复", p.selected.name);
         well(24, 123, 527, 108, glass);
-        led(51, 156, green, p.outputActive);
-        text(70, 136, 448, 40, p.outputActive ? L"Windows 已识别输出端点" : L"输出端点不可用", 17, paper);
+        const bool ready = p.selected.ready() && p.outputActive;
+        wstring status = p.outputActive ? L"Windows 输出端点已就绪" : L"输出端点不可用";
+        if (!p.selected.statusKnown)
+            status = L"暂时无法读取设备状态";
+        else if (p.selected.problem)
+            status = L"Windows 设备错误  " + std::to_wstring(p.selected.problem);
+        else if (!p.selected.started)
+            status = L"设备尚未启动";
+        led(51, 156, ready ? green : amber, true);
+        text(70, 136, 448, 40, status, 17, paper);
         text(70, 182, 447, 27, p.selected.id, 13, sub, DT_LEFT, 500, 1);
         text(25, 259, 523, 26, L"恢复操作会中断此设备的播放与录音。", 14, sub);
         key(Action::restart, 24, 304, 254, 44, L"重启声卡", 0, true, !p.process && !p.selected.id.empty());

@@ -456,6 +456,14 @@ void Panel::pollJob() {
         notify(L"文件与已验证的官方版本不符，安装已停止", true);
     else if (job == Job::install)
         notify(L"安装失败，可从 Fosi 支持页下载后选本地安装" + codeText(code), true);
+    else if (code == ERROR_BUSY)
+        notify(L"设备正忙，请等待当前操作完成后再试", true);
+    else if (code == ERROR_NOT_READY)
+        notify(L"等待设备或输出端点就绪超时，请检查连接", true);
+    else if (code == ERROR_ACCESS_DENIED)
+        notify(L"设备恢复被拒绝，请检查管理员权限", true);
+    else if (code == ERROR_NOT_FOUND)
+        notify(L"未找到目标设备或端口，请重新连接", true);
     else
         notify(L"设备尚未恢复，请检查 USB 连接" + codeText(code), true);
     job = Job::none;

@@ -1,5 +1,4 @@
-#include "recovery.h"
-#include "audio/endpoint.h"
+#include "recovery_policy.h"
 #include "drivers/bravo.h"
 #include <cfgmgr32.h>
 #include <winioctl.h>
@@ -39,9 +38,9 @@ wstring nodeId(DEVINST node) {
 
 int cyclePort(DEVINST node) {
     DEVINST usb = node, hub{};
-    if (nodeId(node).find(L"&MI_") != wstring::npos && CM_Get_Parent(&usb, node, 0) != CR_SUCCESS)
+    if (usbInterface(nodeId(node)) && CM_Get_Parent(&usb, node, 0) != CR_SUCCESS)
         return ERROR_NOT_FOUND;
-    if (!nodeId(usb).starts_with(L"USB\\VID_") || CM_Get_Parent(&hub, usb, 0) != CR_SUCCESS)
+    if (_wcsnicmp(nodeId(usb).c_str(), L"USB\\VID_", 8) != 0 || CM_Get_Parent(&hub, usb, 0) != CR_SUCCESS)
         return ERROR_NOT_FOUND;
 
     auto key = property(usb, DEVPKEY_Device_Driver);
@@ -113,19 +112,28 @@ int restart(const wstring& id) {
     return int(code);
 }
 
-bool unhealthy(const wstring& id) {
-    for (const auto& item : devices()) {
-        if (!sameDevice(item.id, id) || !item.statusKnown || item.problem == CM_PROB_DISABLED ||
-            item.problem == CM_PROB_HARDWARE_DISABLED)
-            continue;
-        if (readAsio().state != 0)
-            return false;
-        const auto output = outputState(id);
-        if (output == OutputState::unknown || output == OutputState::inactive)
-            return false;
-        return item.problem || !item.started || output == OutputState::missing;
-    }
-    return false;
+bool needsRecovery(const Device& target) {
+    return !target.id.empty() && number(settings, L"AutoRecover") && sameDevice(preferred(), target.id) &&
+           shouldAutoRestart(target, outputState(target.id), readAsio().state, sessionsIdle);
+}
+
+void readStatus(DEVINST node, Device& device) {
+    ULONG status{}, problem{};
+    device.statusKnown = CM_Get_DevNode_Status(&status, &problem, node, 0) == CR_SUCCESS;
+    device.started = device.statusKnown && (status & DN_STARTED);
+    device.problem = device.statusKnown && (status & DN_HAS_PROBLEM) ? problem : 0;
+}
+
+bool recovered(const wstring& id) {
+    // A restart may invalidate the previous DEVINST. Locate only this instance again.
+    Device current;
+    current.id = id;
+    DEVINST node{};
+    if (CM_Locate_DevNodeW(&node, current.id.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+        !isAudio(node, id))
+        return false;
+    readStatus(node, current);
+    return outputReady(current, outputState(id));
 }
 } // namespace
 
@@ -154,40 +162,41 @@ std::vector<Device> devices() {
         d.version = property(node, DEVPKEY_Device_DriverVersion);
         if (d.name.empty())
             d.name = property(node, DEVPKEY_Device_DeviceDesc);
-        ULONG status{}, problem{};
-        d.statusKnown = CM_Get_DevNode_Status(&status, &problem, node, 0) == CR_SUCCESS;
-        if (d.statusKnown) {
-            d.started = (status & DN_STARTED) != 0;
-            if (status & DN_HAS_PROBLEM)
-                d.problem = problem;
-        }
+        readStatus(node, d);
         result.push_back(std::move(d));
     }
     return result;
 }
 
-int recover(const wstring& requested, bool cycle) {
+int recover(const wstring& requested, RecoveryMode mode) {
     if (requested.empty() || requested.find(L'"') != wstring::npos)
         return ERROR_INVALID_PARAMETER;
-    const auto id = selectDevice(devices(), requested).id;
-    if (id.empty())
-        return ERROR_NOT_FOUND;
     HANDLE lock = CreateMutexW(nullptr, TRUE, L"Local\\BravoDeck.Recovery");
-    if (!lock || GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (lock)
-            CloseHandle(lock);
+    if (!lock)
+        return int(GetLastError());
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(lock);
         return ERROR_BUSY;
+    }
+    // Re-read the live device and user preferences after UAC, with the recovery lock held.
+    const auto device = selectDevice(devices(), requested);
+    const auto& id = device.id;
+    if (mode == RecoveryMode::automatic && !needsRecovery(device)) {
+        ReleaseMutex(lock);
+        CloseHandle(lock);
+        return ERROR_SUCCESS;
     }
     DEVINST node{};
     auto target = id;
     int result = ERROR_NOT_FOUND;
-    if (CM_Locate_DevNodeW(&node, target.data(), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS && isAudio(node, id))
-        result = cycle ? cyclePort(node) : restart(id);
+    if (!id.empty() && CM_Locate_DevNodeW(&node, target.data(), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS &&
+        isAudio(node, id))
+        result = mode == RecoveryMode::cycle ? cyclePort(node) : restart(id);
     if (!result) {
         result = ERROR_NOT_READY;
         Sleep(1000);
         for (int i = 0; i < 20; ++i) {
-            if (outputState(id) == OutputState::active) {
+            if (recovered(id)) {
                 result = ERROR_SUCCESS;
                 break;
             }
@@ -199,18 +208,12 @@ int recover(const wstring& requested, bool cycle) {
     return result;
 }
 
-int autoRestart(const wstring& id) {
-    if (!number(settings, L"AutoRecover") || !sameDevice(preferred(), id) || !unhealthy(id))
-        return 0;
-    return recover(id, false);
-}
-
 int checkAfterResume() {
     auto id = preferred();
-    if (id.empty() || !number(settings, L"AutoRecover") || !unhealthy(id))
+    if (id.empty() || !number(settings, L"AutoRecover") || !needsRecovery(selectDevice(devices(), id)))
         return 0;
     Sleep(4000);
-    if (!number(settings, L"AutoRecover") || !sameDevice(preferred(), id) || !unhealthy(id))
+    if (!needsRecovery(selectDevice(devices(), id)))
         return 0;
     HANDLE job = launch(L"--auto-restart \"" + id + L"\"", true);
     if (!job)

@@ -14,10 +14,10 @@ CMakeLists.txt 中的 project 版本是唯一版本来源。维护者更新版�
 
 ## 设备支持
 
-配置 CMake 后可在不连接声卡的情况下运行设备选择回归测试。测试覆盖多台同名设备、首选设备离线、PnP 字母大小写和截断的实例 ID。Windows CI 会在打包前运行同一组检查。
+配置 CMake 后可在不连接声卡的情况下运行设备选择和恢复策略回归测试。测试覆盖多台同名设备、首选设备离线、完整 ID 匹配、复合 USB 接口、PnP 状态、ASIO 占用、会话检查与恢复成功条件。Windows CI 在打包前运行同一组检查。会话测试使用替身，不访问真实设备。
 
 ```powershell
-cmake --build build --config Release --target device_selection_tests
+cmake --build build --config Release --target device_selection_tests recovery_policy_tests
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
@@ -26,6 +26,19 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ## 资源占用
 
 在 Release 下以 `BravoDeck.exe --tray` 启动。等待初始化完成后查看进程 PrivateMemorySize64 与 WorkingSet64，除以 1048576 得到 MiB。分别记录仅托盘和展开面板两种情况。面板打开时要合计两个进程的私有内存。为避免计入安装器和设备恢复工具，在这些操作结束后再采样。开发机 Windows x64 上一次托盘采样为 1,708,032 字节私有提交及 11,456,512 字节工作集。
+
+### 0.2.2 开发机对照
+
+Windows x64、MSVC 19.43 Release、96 DPI、同一台 SK02。隔离桌面上依次运行新旧版采样副本，改用独立的窗口类和互斥锁，禁止自动恢复调度及首次选择写入。下表为开发中单轮采样，单位 KiB。面板列是打开面板后两次采样的较高值，合计包含托盘。工作集相加会重复计入共享页面。
+
+| 版本 | 托盘私有提交 | 面板私有提交 | 合计私有提交 | 托盘工作集 | 面板工作集 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.2.1 | 1508 | 5648 | 7156 | 9892 | 34184 |
+| 0.2.2 开发版 | 1548 | 5740 | 7288 | 9936 | 34256 |
+
+两次托盘采样均在关闭面板后回到原私有提交，5 秒窗口中未观测到托盘 CPU 时间增量。短时采样不足以证明长期零占用。0.2.2 离屏压力检查在预热后绘制 1800 次翻板区域和 90 次完整面板，绘图对象数保持 26。该结果不用于推算屏幕实际帧率。
+
+同一工具链本地打包，0.2.1 到 0.2.2 的程序大小从 697856 增至 700928 字节，安装器从 2907664 增至 2908453 字节，便携 ZIP 从 175697 增至 176886 字节。GitHub 构建环境不同，发行包以其校验清单为准。
 
 ## 预览与协作
 

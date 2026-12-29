@@ -100,7 +100,8 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_POWERBROADCAST:
-        if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)
+        // RESUMESUSPEND can follow the same wake much later, when the user returns.
+        if (wp == PBT_APMRESUMEAUTOMATIC)
             schedule(hwnd);
         return TRUE;
     case WM_TIMER:
@@ -231,8 +232,8 @@ int entry(HINSTANCE instance, int argc, LPWSTR* argv) {
         return checkAfterResume();
     if (argc == 3 && (mode == L"--restart" || mode == L"--cycle" || mode == L"--auto-restart")) {
         if (mode == L"--auto-restart")
-            return autoRestart(argv[2]);
-        return recover(argv[2], mode == L"--cycle");
+            return recover(argv[2], RecoveryMode::automatic);
+        return recover(argv[2], mode == L"--cycle" ? RecoveryMode::cycle : RecoveryMode::restart);
     }
     if (mode == L"--exit") {
         if (auto window = FindWindowW(trayClass, nullptr))
