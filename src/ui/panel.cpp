@@ -18,7 +18,7 @@ struct DeviceScan {
     wstring version;
     HRESULT result{};
 
-    void probe(const wstring& wanted, bool diagnostics) {
+    void probe(const wstring& wanted, bool diagnostics, OutputProbe mode) {
         result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(result))
             return;
@@ -29,7 +29,7 @@ struct DeviceScan {
             input = probeEndpoint(selected.id, true);
         }
         if (diagnostics)
-            check = checkOutput(selected.id);
+            check = checkOutput(selected.id, selected.ready() ? mode : OutputProbe::snapshot);
         version = asioVersion();
         CoUninitialize();
     }
@@ -37,7 +37,7 @@ struct DeviceScan {
 
 namespace {
 constexpr UINT_PTR monitorTimer = 1, meterTimer = 2, motionTimer = 3, scanTimer = 4, noticeTimer = 5,
-                   processTimer = 6, flipTimer = 7;
+                   processTimer = 6, flipTimer = 7, auditionTimer = 8;
 constexpr UINT refreshHardware = WM_APP + 12;
 constexpr UINT volumeChanged = WM_APP + 13, scanReady = WM_APP + 14;
 constexpr UINT defaultChanged = WM_APP + 16;
@@ -168,15 +168,18 @@ void Panel::scan(const wstring& device) {
     }
     pending = std::make_shared<DeviceScan>();
     auto wanted = requested.empty() ? preferred() : requested;
+    const auto mode = (verifyProgress || diagnosis.stalled) && !test && !process
+                          ? OutputProbe::silentPlayback : OutputProbe::snapshot;
     try {
         std::thread([work = pending, hwnd = window, wanted = std::move(wanted),
-                     diagnostics = page == Page::recovery] {
-            work->probe(wanted, diagnostics);
+                     diagnostics = page == Page::recovery, mode] {
+            work->probe(wanted, diagnostics, mode);
             work->ready = true;
             PostMessageW(hwnd, scanReady, 0, 0);
         }).detach();
     } catch (const std::system_error&) {
         pending.reset();
+        verifyProgress = false;
         requested.clear();
         diagnosis = {};
         notify(L"无法启动设备扫描", true);
@@ -203,6 +206,7 @@ void Panel::finishScan() {
     }
     auto device = std::move(requested);
     requested.clear();
+    verifyProgress = false;
     if (FAILED(result->result)) {
         diagnosis = {};
         notify(L"音频服务初始化失败", true);
@@ -243,7 +247,7 @@ void Panel::finishScan() {
     asio = readAsio();
     version = std::move(result->version);
     if (page == Page::recovery && result->check) {
-        if (test && (!selected.ready() || asio.state != 0 ||
+        if (test && (!selected.ready() || testBlocker(*result->check, asio.state) ||
                      diagnosis.output.endpointId != result->check->endpointId))
             cancelTest();
         diagnosis = diagnose(selected, std::move(*result->check), asio, version);
@@ -286,6 +290,7 @@ void Panel::notify(const wstring& text, bool failed) {
 
 void Panel::change(Page target) {
     cancelTest();
+    verifyProgress = target == Page::recovery;
     confirmation = Action::none;
     diagnosis = {};
     page = target;
@@ -335,8 +340,10 @@ void Panel::diagnosePage(DiagnosticTab target) {
     }
     if (target == DiagnosticTab::history)
         historyReadable = readHistory(history);
-    if (target == DiagnosticTab::listen)
+    if (target == DiagnosticTab::listen) {
+        verifyProgress = true;
         scan();
+    }
 }
 
 void Panel::startTest(Side side) {
@@ -355,36 +362,39 @@ void Panel::startTest(Side side) {
         }).detach();
         message.clear();
         focus = {{}, Action::stopTest, 0, true};
+        SetTimer(window, auditionTimer, reducedMotion ? 100 : 16, nullptr);
     } catch (const std::system_error&) {
         test.reset();
-        notify(L"无法启动试听线程", true);
+        notify(L"无法开始试听", true);
     }
 }
 
 void Panel::cancelTest() {
-    if (test)
+    if (test) {
         test->stop = true;
+        KillTimer(window, auditionTimer);
+        InvalidateRect(window, nullptr, FALSE);
+    }
 }
 
 void Panel::finishTest() {
     if (!test || !test->done)
         return;
+    KillTimer(window, auditionTimer);
     const auto work = std::move(test);
     if (page != Page::recovery || tab != DiagnosticTab::listen) {
         InvalidateRect(window, nullptr, FALSE);
         return;
     }
     focus = {{}, Action::audition, int(work->side), true};
-    if (work->stop || work->result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        notify(L"已停止试听");
+    if (work->stop || work->result == HRESULT_FROM_WIN32(ERROR_CANCELLED) || SUCCEEDED(work->result))
+        InvalidateRect(window, nullptr, FALSE);
     else if (work->result == AUDCLNT_E_DEVICE_IN_USE)
-        notify(L"设备状态已变化，请刷新并确认设备空闲", true);
+        notify(L"设备状态已变化，请重新检查", true);
     else if (work->result == AUDCLNT_E_UNSUPPORTED_FORMAT)
         notify(L"当前混音格式不支持试听", true);
-    else if (FAILED(work->result))
-        notify(L"试听失败，请检查所选输出" + codeText(work->result), true);
     else
-        notify(work->side == Side::left ? L"左声道试听结束" : L"右声道试听结束");
+        notify(L"试听失败" + codeText(work->result), true);
     if (FAILED(work->result) || pending || diagnosis.output.sessions.playback == Activity::playing)
         scan();
 }
@@ -473,7 +483,7 @@ void Panel::command(Control c) {
         if (FAILED(hr))
             notify(L"格式切换失败，请检查占用或打开系统声音" + codeText(hr), true);
         else if (hr == S_FALSE)
-            notify(L"已提交，等待 Windows 更新格式");
+            notify(L"正在切换音频格式…");
         else if (target.rate != fmt.rate && target.bits != fmt.bits)
             notify(L"已匹配 " + std::to_wstring(target.rate) + L" Hz · " + std::to_wstring(target.bits) + L" bit");
         SetTimer(window, scanTimer, 500, nullptr);
@@ -487,7 +497,7 @@ void Panel::command(Control c) {
             bits = v == 5 ? 24 : 32;
         switch (setAsio(bits, a == Action::asioBit ? 0 : v)) {
         case AsioResult::busy:
-            notify(L"请先释放 ASIO 音频流", true);
+            notify(L"请先关闭使用 ASIO 的应用", true);
             break;
         case AsioResult::conflict:
             notify(L"ASIO 状态已变化，请核对位深和缓冲", true);
@@ -496,7 +506,7 @@ void Panel::command(Control c) {
             notify(L"ASIO 偏好保存失败", true);
             break;
         case AsioResult::saved:
-            notify(L"已保存，下一次启动 ASIO 音频流时生效");
+            notify(L"已保存，下次启动 ASIO 时生效");
             break;
         }
         refresh(true);
@@ -513,19 +523,23 @@ void Panel::command(Control c) {
         linked = !linked;
         break;
     case Action::recovery:
-        change(Page::recovery);
+        if (page == Page::recovery)
+            diagnosePage(DiagnosticTab::history);
+        else
+            change(Page::recovery);
         break;
     case Action::diagnosticTab:
         diagnosePage(static_cast<DiagnosticTab>(v));
         break;
     case Action::refreshCheck:
-        if (page == Page::recovery && !test && !process) {
+        if (page == Page::recovery && !pending && !test && !process) {
             confirmation = Action::none;
+            verifyProgress = true;
             scan();
         }
         break;
     case Action::audition:
-        startTest(v == 0 ? Side::left : Side::right);
+        startTest(static_cast<Side>(v));
         break;
     case Action::stopTest:
         cancelTest();
@@ -533,7 +547,7 @@ void Panel::command(Control c) {
     case Action::copyReport:
         if (page == Page::recovery && tab == DiagnosticTab::report && !pending && !diagnosis.report.empty()) {
             if (copyText(window, diagnosis.text()))
-                notify(L"已复制上方诊断内容");
+                notify(L"已复制诊断报告");
             else
                 notify(L"无法访问剪贴板，请重试", true);
         }
@@ -625,19 +639,25 @@ void Panel::pollJob() {
         return;
     }
     if (!code)
-        notify(job == Job::install ? L"安装完成" : L"声卡输出端点已就绪");
+        notify(job == Job::install ? L"安装完成" : L"输出设备已就绪");
     else if (code == ERROR_CANCELLED || code == 1602)
         notify(L"已取消");
-    else if (code == ERROR_SUCCESS_REBOOT_REQUIRED)
-        notify(L"请重启 Windows 完成操作");
-    else if (job == Job::install && code == 13)
+    else if (code == playbackStalled && job != Job::install)
+        notify(job == Job::cycle ? L"重连后播放仍停滞，请检查接线及 USB 接口" :
+                                   L"音频接口已重启，播放仍停滞，请手动重置 USB", true);
+    else if (code == ERROR_SUCCESS_REBOOT_REQUIRED) {
+        if (job == Job::restart)
+            notify(L"需重启 Windows（3010），也可停止播放后重置 USB", true);
+        else
+            notify(L"请重启 Windows 完成操作");
+    } else if (job == Job::install && code == 13)
         notify(L"文件与已验证的官方版本不符，安装已停止", true);
     else if (job == Job::install)
         notify(L"安装失败，可从 Fosi 支持页下载后选本地安装" + codeText(code), true);
     else if (code == ERROR_BUSY)
         notify(L"设备正忙，请等待当前操作完成后再试", true);
     else if (code == ERROR_NOT_READY)
-        notify(L"等待设备或输出端点就绪超时，请检查连接", true);
+        notify(L"设备连接超时，请检查 USB 连接", true);
     else if (code == ERROR_ACCESS_DENIED)
         notify(L"设备恢复被拒绝，请检查管理员权限", true);
     else if (code == ERROR_NOT_FOUND)
@@ -646,6 +666,7 @@ void Panel::pollJob() {
         notify(L"设备尚未恢复，请检查 USB 连接" + codeText(code), true);
     if (!saved)
         notify(message + L" · 记录未保存", true);
+    verifyProgress = page == Page::recovery && job != Job::install;
     job = Job::none;
     scan();
 }
@@ -838,6 +859,14 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case meterTimer:
             tickMeter();
             break;
+        case auditionTimer:
+            if (test && test->done)
+                finishTest();
+            else if (test && !test->stop && page == Page::recovery && tab == DiagnosticTab::listen) {
+                const RECT area = scaled(scoreArea, dpi);
+                InvalidateRect(window, &area, FALSE);
+            }
+            break;
         case flipTimer: {
             if (!flip.moving())
                 break;
@@ -877,8 +906,10 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (confirmation != Action::none)
                 command({{}, Action::cancelConfirm, 0, true});
         }
-        if (!hidden && wp == PBT_APMRESUMEAUTOMATIC)
+        if (!hidden && wp == PBT_APMRESUMEAUTOMATIC) {
+            verifyProgress = page == Page::recovery;
             SetTimer(window, scanTimer, 1800, nullptr);
+        }
         return TRUE;
     case WM_DEVICECHANGE:
         if (!hidden && wp == DBT_DEVNODES_CHANGED)

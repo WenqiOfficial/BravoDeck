@@ -1,6 +1,8 @@
 #include "audio/audition.h"
+#include "audio/playback.h"
 #include "devices/diagnostics.h"
 #include "devices/history.h"
+#include "devices/recovery_policy.h"
 #include <cfg.h>
 #include <cmath>
 #include <cstdio>
@@ -37,15 +39,83 @@ int main() {
     const auto ready = status();
     CHECK(ready.ready && !testBlocker(out, 0));
     CHECK(ready.format == L"192000 Hz / 32 bit" && ready.route == L"本设备 / 其他设备");
-    CHECK(ready.signal == L"未静音 / 未见峰值" && ready.report.size() == 9);
+    CHECK(ready.signal == L"未静音 / 峰值为零" && ready.report.size() == 10);
+    CHECK(ready.advice.empty());
     CHECK(ready.text().find(L"Fosi Audio SK02") != wstring::npos);
     CHECK(ready.text().find(L"PRIVATE") == wstring::npos);
+    // Reproduce the SK02 after resume: sessions active, full 100 ms buffer,
+    // both clocks stationary even though Start and all position calls succeeded.
+    out.sessions.playback = Activity::playing;
+    CHECK(canCheckPlayback(out, 0) && !status().stalled);
+    CHECK(!testBlocker(out, 0) && !out.sessions.idle());
+    PlaybackWindow freeze(19200), silent(19200), oneClock(19200), noHardware(19200), partial(19200);
+    for (unsigned ms = 0; ms < 1000; ms += 40) {
+        CHECK(freeze.sample(ms, 19200, 0, 0) == PlaybackState::unchecked);
+        CHECK(oneClock.sample(ms, 19200, 0, ms) == PlaybackState::unchecked);
+        CHECK(noHardware.sample(ms, 19200, 0, std::nullopt) == PlaybackState::unchecked);
+        CHECK(partial.sample(ms, 19200 - ms, 0, 0) == PlaybackState::unchecked);
+    }
+    out.progress = {freeze.sample(1016, 19200, 0, 0), 19200, 1016};
+    CHECK(out.progress.state == PlaybackState::stalled);
+    CHECK(testBlocker(out, 0));
+    CHECK(checkedRecoveryResult(out) == playbackStalled && sameStalledOutput(out, out));
+    auto recheck = out;
+    recheck.endpointId = L"other";
+    CHECK(!sameStalledOutput(out, recheck));
+    recheck = out;
+    recheck.state = OutputState::missing;
+    CHECK(!sameStalledOutput(out, recheck) && checkedRecoveryResult(recheck) == ERROR_NOT_READY);
+    recheck = out;
+    recheck.progress.state = PlaybackState::advancing;
+    CHECK(!sameStalledOutput(out, recheck) && checkedRecoveryResult(recheck) == ERROR_SUCCESS);
+    CHECK(!shouldAutoRestart(device, out.state, 0, [](const wstring&) { return true; }));
+    CHECK(status().stalled && !status().ready && status().advice.find(L"重置 USB") != wstring::npos);
+    CHECK(status().text().find(L"19200 帧未消耗") != wstring::npos);
+    CHECK(status().text().find(L"PRIVATE") == wstring::npos);
+    CHECK(oneClock.sample(1016, 19200, 0, 1016) == PlaybackState::unknown);
+    CHECK(noHardware.sample(1016, 19200, 0, std::nullopt) == PlaybackState::unknown);
+    CHECK(partial.sample(1016, 15000, 0, 0) == PlaybackState::unknown);
+    CHECK(PlaybackWindow(19200).sample(1016, 19200, 0, 0) == PlaybackState::unknown);
+    CHECK(PlaybackWindow(19200).sample(40, 19201, 0, 0) == PlaybackState::unknown);
+    CHECK(PlaybackWindow(19200).sample(5000, 19200, 0, 0) == PlaybackState::unknown);
+    CHECK(silent.sample(0, 19200, 0, 8765) == PlaybackState::unchecked);
+    CHECK(silent.sample(45, 11520, 61440, 16445) == PlaybackState::advancing);
+    CHECK(PlaybackWindow(4800).sample(40, 3100, 1700, std::nullopt) == PlaybackState::advancing);
+    for (int state : {-1, 1, 2, 3, 4}) {
+        asio.state = state;
+        CHECK(!canCheckPlayback(out, state) && !status().stalled);
+    }
+    asio.state = 0;
+    out.sessions = {Activity::idle, Activity::absent};
+    CHECK(testBlocker(out, 0) && canCheckPlayback(out, 0));
+    out.progress = {PlaybackState::advancing};
+    CHECK(status().ready && !status().stalled && !testBlocker(out, 0));
+    for (auto state : {PlaybackState::unknown, PlaybackState::busy}) {
+        out.progress = {state};
+        CHECK(!status().stalled && status().headline != ready.headline);
+        CHECK(status().advice.find(L"重置 USB") == wstring::npos);
+        if (state == PlaybackState::busy)
+            CHECK(testBlocker(out, 0));
+    }
+    out.progress = {};
+    for (auto activity : {Activity::playing, Activity::unknown}) {
+        auto unsafe = out;
+        unsafe.sessions.recording = activity;
+        CHECK(!canCheckPlayback(unsafe, 0));
+    }
+    auto unsafe = out;
+    unsafe.sessions.playback = Activity::unknown;
+    CHECK(!canCheckPlayback(unsafe, 0));
+    unsafe = out;
+    unsafe.endpointId.clear();
+    CHECK(!canCheckPlayback(unsafe, 0));
     CHECK(!diagnose({}, {}, {}, {}).ready);
     for (const int state : {-1, 1, 2, 3, 4})
         CHECK(testBlocker(out, state));
     for (auto activity : {Activity::playing, Activity::unknown, Activity::absent}) {
         out.sessions.playback = activity;
-        CHECK(testBlocker(out, 0) && status().advice != ready.advice);
+        CHECK((testBlocker(out, 0) == nullptr) == (activity == Activity::playing));
+        CHECK(status().advice.empty() == (activity == Activity::playing));
         out.sessions.playback = Activity::idle;
         out.sessions.recording = activity;
         CHECK((testBlocker(out, 0) == nullptr) == (activity == Activity::absent));
@@ -85,7 +155,7 @@ int main() {
     device.name = L"PRIVATE-user";
     device.version = L"C:\\PRIVATE-path\\driver.sys";
     const auto report = diagnose(device, out, asio, L"1.2\r\nPRIVATE-injected");
-    CHECK(report.signal.find(L"不判读") != wstring::npos);
+    CHECK(report.signal.find(L"不适用") != wstring::npos);
     CHECK(report.text().find(L"PRIVATE") == wstring::npos);
     CHECK(report.text().find(L"未知 / 未知") != wstring::npos);
     CHECK(report.text().find(L"96000 Hz") != wstring::npos);
@@ -102,23 +172,44 @@ int main() {
         CHECK(history.events[i].code == 9 - i && history.events[i].time.dwLowDateTime == 9 - i);
 
     for (int rate : rates) {
-        const unsigned frames = toneFrames(rate);
-        CHECK(frames == rate * 7u / 10);
+        const unsigned frames = toneFrames(rate, Side::left);
+        CHECK(frames == rate * 8u / 10 && frames == toneFrames(rate, Side::right));
         std::vector<float> left((frames + 3) * 2), right(left.size());
         toneSamples(left.data(), 0, frames + 3, rate, Side::left);
         for (unsigned i = 0; i < frames + 3; i += 257)
             toneSamples(right.data() + 2 * i, i, std::min(257u, frames + 3 - i), rate, Side::right);
-        float peak = 0;
-        const unsigned ramp = rate * 30 / 1000;
+        CHECK(left.front() == 0 && left[2 * (frames - 1)] == 0);
         for (unsigned i = 0; i < frames + 3; ++i) {
             CHECK(left[2 * i + 1] == 0 && right[2 * i] == 0);
             CHECK(left[2 * i] == right[2 * i + 1]);
-            const float value = std::abs(left[2 * i]);
-            const unsigned scale = i < frames ? std::min({i, frames - i - 1, ramp}) : 0;
-            CHECK(value <= float(scale) / ramp / 64);
-            peak = std::max(peak, value);
+            if (i >= frames)
+                CHECK(left[2 * i] == 0);
         }
-        CHECK(peak > .015f && peak <= 1.f / 64);
+        const auto total = toneFrames(rate, Side::stereo);
+        CHECK(total == frames * 4);
+        std::vector<float> stereo(2 * (total + 3), 1.f);
+        toneSamples(stereo.data(), 0, total + 3, rate, Side::stereo);
+        float chunk[2 * 257], peak[3][2]{};
+        for (unsigned i = 0; i < total + 3; i += 257) {
+            const auto count = std::min(257u, total + 3 - i);
+            toneSamples(chunk, i, count, rate, Side::stereo);
+            for (unsigned j = 0; j < count; ++j) {
+                const auto frame = i + j;
+                for (unsigned c = 0; c < 2; ++c) {
+                    const auto sample = chunk[2 * j + c];
+                    CHECK(sample == stereo[2 * frame + c] && std::abs(sample) <= 1.f / 64);
+                    if (frame < frames)
+                        CHECK(sample == left[2 * frame + c]);
+                    if (!frame || frame >= total - 1)
+                        CHECK(sample == 0);
+                    auto& value = peak[std::min(frame / frames, 2u)][c];
+                    value = std::max(value, std::abs(sample));
+                }
+            }
+        }
+        CHECK(peak[0][0] > .005f && peak[0][1] == 0);
+        CHECK(peak[1][0] == 0 && peak[1][1] > .005f);
+        CHECK(peak[2][0] > .005f && peak[2][1] > .005f);
     }
     Audition cancelled(Side::left);
     cancelled.stop = true;

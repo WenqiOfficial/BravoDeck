@@ -25,6 +25,7 @@ inline Device selectDevice(const std::vector<Device>& available, const wstring& 
 }
 
 enum class RecoveryMode : DWORD { restart, cycle, automatic };
+constexpr int playbackStalled = 0x20000004;
 int recover(const wstring& id, RecoveryMode mode);
 int checkAfterResume();
 } // namespace deck

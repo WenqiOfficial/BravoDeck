@@ -1,6 +1,7 @@
 #include "app/platform.h"
 #include <initguid.h>
 #include "endpoint.h"
+#include "playback.h"
 #include "devices/identity.h"
 #include "drivers/bravo.h"
 #include <audioclient.h>
@@ -195,7 +196,7 @@ bool sessionsIdle(const wstring& id) {
     return inspectDevice(id).idle();
 }
 
-OutputCheck checkOutput(const wstring& id) {
+OutputCheck checkOutput(const wstring& id, OutputProbe probe) {
     OutputCheck result;
     if (id.empty())
         return result;
@@ -223,6 +224,9 @@ OutputCheck checkOutput(const wstring& id) {
     if (SUCCEEDED(endpoint->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, &meter)) &&
         SUCCEEDED(meter->GetPeakValue(&value)))
         result.peak = value > 0 ? Peak::signal : Peak::quiet;
+    // Take the session and meter snapshot before creating our own short-lived stream.
+    if (probe == OutputProbe::silentPlayback && canCheckPlayback(result, readAsio().state))
+        result.progress = checkPlayback(endpoint.Get());
     return result;
 }
 

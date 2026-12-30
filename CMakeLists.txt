@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.23)
-project(BravoDeck VERSION 0.3.0 LANGUAGES CXX RC)
+project(BravoDeck VERSION 0.3.1 LANGUAGES CXX RC)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Use MSVC and the Windows x64 SDK")
 endif()
@@ -8,6 +8,7 @@ configure_file(resources/app.rc.in resources/app.rc @ONLY)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_library(deck_core STATIC
     src/audio/endpoint.cpp
+    src/audio/playback.cpp
     src/audio/audition.cpp
     src/drivers/bravo.cpp
     src/devices/recovery.cpp

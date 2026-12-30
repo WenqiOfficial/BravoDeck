@@ -12,8 +12,8 @@ struct ReportLine {
 // A single immutable snapshot backs both the preview and the clipboard.
 struct Diagnosis {
     OutputCheck output;
-    wstring time, headline, advice, format, route, sessions, signal, asio;
-    bool ready{}, volumeBlocked{};
+    wstring time, headline, advice, format, route, sessions, signal, asio, progress;
+    bool ready{}, volumeBlocked{}, stalled{};
     std::vector<ReportLine> report;
     wstring text() const;
 };

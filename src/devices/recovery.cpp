@@ -204,6 +204,10 @@ int recover(const wstring& requested, RecoveryMode mode) {
             Sleep(500);
         }
     }
+    // PnP can reappear with an active render endpoint while its queue still cannot drain.
+    // Preserve the actual command error (notably 3010) if the restart was deferred.
+    if (result == ERROR_SUCCESS && device.isSk02())
+        result = checkedRecoveryResult(checkOutput(id, OutputProbe::silentPlayback));
     ReleaseMutex(lock);
     CloseHandle(lock);
     return result;
@@ -211,7 +215,24 @@ int recover(const wstring& requested, RecoveryMode mode) {
 
 int checkAfterResume() {
     auto id = preferred();
-    if (id.empty() || !number(settings, L"AutoRecover") || !needsRecovery(selectDevice(devices(), id)))
+    if (id.empty() || !number(settings, L"AutoRecover"))
+        return 0;
+    auto first = selectDevice(devices(), id);
+    // A present SK02 can have a frozen USB render path after sleep. This is
+    // a warning only. Never turn a silent probe into an automatic port reset.
+    if (first.isSk02() && first.ready() && outputState(id) == OutputState::active) {
+        auto stillSelected = [&] { return number(settings, L"AutoRecover") && sameDevice(preferred(), id); };
+        auto initial = checkOutput(id, OutputProbe::silentPlayback);
+        if (initial.progress.state != PlaybackState::stalled)
+            return 0;
+        Sleep(4000);
+        auto next = selectDevice(devices(), id);
+        if (!stillSelected() || !next.isSk02() || !next.ready())
+            return 0;
+        auto confirmed = checkOutput(id, OutputProbe::silentPlayback);
+        return sameStalledOutput(initial, confirmed) && stillSelected() ? playbackStalled : 0;
+    }
+    if (!needsRecovery(first))
         return 0;
     Sleep(4000);
     if (!needsRecovery(selectDevice(devices(), id)))

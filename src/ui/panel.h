@@ -97,6 +97,7 @@ struct MeterFlip {
 
 constexpr RECT meterStrip{27, 169, 386, 237};
 constexpr RECT meterBars{55, 174, 374, 207};
+constexpr RECT scoreArea{24, 120, 552, 389};
 RECT scaled(RECT area, UINT dpi);
 struct DeviceScan;
 
@@ -118,7 +119,7 @@ struct Panel {
     Device selected;
     std::shared_ptr<DeviceScan> pending;
     wstring requested;
-    bool rescan{}, wantInput{};
+    bool rescan{}, wantInput{}, verifyProgress{};
     ComPtr<IAudioEndpointVolumeCallback> volumeCallback;
     ULONGLONG lastRefresh{}, retryAfter{};
     Endpoint audio;

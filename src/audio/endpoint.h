@@ -28,6 +28,12 @@ struct Sessions {
 enum class Route { selected, other, none, unknown };
 enum class VolumeState { audibleLevel, muted, zero, unknown };
 enum class Peak { signal, quiet, unknown };
+enum class PlaybackState { unchecked, advancing, stalled, busy, unknown };
+struct PlaybackProgress {
+    PlaybackState state{PlaybackState::unchecked};
+    UINT32 bufferFrames{};
+    ULONGLONG elapsedMs{};
+};
 struct OutputCheck {
     OutputState state{OutputState::unknown};
     wstring endpointId; // For exact routing of a user-requested test. Never exported.
@@ -36,8 +42,10 @@ struct OutputCheck {
     Route multimedia{Route::unknown}, communications{Route::unknown};
     VolumeState volume{VolumeState::unknown};
     Peak peak{Peak::unknown};
+    PlaybackProgress progress;
 };
-OutputCheck checkOutput(const wstring& id);
+enum class OutputProbe { snapshot, silentPlayback };
+OutputCheck checkOutput(const wstring& id, OutputProbe probe = OutputProbe::snapshot);
 
 // Only plain device data crosses the boundary between the probe and UI COM apartments.
 struct EndpointInfo {
