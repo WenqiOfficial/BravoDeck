@@ -167,9 +167,9 @@ Asio readAsio(const Asio* cached) {
     return info;
 }
 
-AsioResult setAsio(int depth, int delay) {
+AsioResult setAsio(int depth, int delay, bool requireIdle) {
     const auto before = readAsio();
-    if (before.state >= 3)
+    if (before.state >= 3 || (requireIdle && before.state != 0))
         return AsioResult::busy;
     if ((!depth && !delay) || !before.allows(depth ? depth : before.bits) ||
         (delay && std::find(buffers.begin(), buffers.end(), delay) == buffers.end()))

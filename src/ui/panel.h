@@ -7,6 +7,7 @@
 #include "drivers/bravo.h"
 #include "placement.h"
 #include "motion.h"
+#include "app/shortcuts.h"
 #include <chrono>
 #include <memory>
 #include <map>
@@ -16,6 +17,7 @@ namespace deck {
 enum class Page
 {
     mixer,
+    scenes,
     settings,
     selectDevice,
     recovery,
@@ -70,6 +72,19 @@ enum class Action
     offline,
     vendor,
     sound,
+    scenes,
+    slot,
+    sceneItem,
+    captureScene,
+    renameScene,
+    deleteScene,
+    importScene,
+    exportScene,
+    applyScene,
+    shortcut,
+    bindShortcut,
+    acceptScene,
+    cancelScene,
     exit
 };
 struct Control {
@@ -116,10 +131,33 @@ struct PaintCache {
     void clear();
 };
 
+enum class SceneMode { browse, capture, rename, importing, remove, shortcut };
+struct ScenePage {
+    std::array<Slot, slotCount> slots;
+    int index{};
+    SceneMode mode{};
+    Scene draft;
+    Choices selected{true, true, true};
+    Results results{};
+    bool reported{}, keyConflict{};
+    HWND edit{};
+    HFONT font{};
+    UINT fontDpi{};
+
+    const Slot& current() const { return slots[index]; }
+    bool editing() const { return mode == SceneMode::capture || mode == SceneMode::rename; }
+    const Scene& shown() const {
+        return editing() || mode == SceneMode::importing ? draft : current().scene;
+    }
+    void closeEdit();
+    void layoutEdit(UINT dpi);
+};
+
 struct Panel {
     HWND window{};
     UINT dpi{96};
     Placement placement;
+    ScenePage scenes;
     bool movingWindow{};
     std::vector<Device> hardware;
     Device selected;
@@ -163,6 +201,8 @@ struct Panel {
     void scan(const wstring& device = {});
     bool switchingDevice() const { return !requested.empty() && !sameDevice(requested, selected.id); }
     void setMini(bool mini);
+    void openScenes(int slot);
+    void sceneAction(Action action, int value = 0);
     void loadPosition(UINT request);
     void finishMove();
     void restorePosition();

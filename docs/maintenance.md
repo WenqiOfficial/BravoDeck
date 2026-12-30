@@ -21,10 +21,10 @@ CMakeLists.txt 中的 project 版本是唯一版本来源。维护者更新版�
 
 ## 设备支持
 
-配置 CMake 后可离线运行四组回归测试。设备选择和恢复策略覆盖同名设备、离线、完整 ID、复合 USB 接口、PnP 状态、ASIO 占用、会话检查与恢复成功条件。诊断测试覆盖路由、静音、试听保护、报告字段、历史上限、左右声道样本和预先取消。面板测试覆盖不同工作区和 DPI 下的贴边、定位、损坏布局、托盘格式传递与预设识别。Windows CI 在打包前运行相同检查。离线测试不访问真实设备或播放音频。
+配置 CMake 后可离线运行五组回归测试。设备选择和恢复策略覆盖同名设备、离线、完整 ID、复合 USB 接口、PnP 状态、ASIO 占用、会话检查与恢复成功条件。诊断测试覆盖路由、静音、试听保护、报告字段、历史上限、左右声道样本和预先取消。面板测试覆盖不同工作区和 DPI 下的贴边、定位、损坏布局、托盘格式传递与预设识别。场景测试覆盖文件格式、参数范围、精确匹配、忙碌与失联、未选项目、部分失败和回读冲突。Windows CI 在打包前运行相同检查。离线测试不访问真实设备或播放音频。
 
 ```powershell
-cmake --build build --config Release --target device_selection_tests recovery_policy_tests diagnostics_tests panel_tests
+cmake --build build --config Release --target device_selection_tests recovery_policy_tests diagnostics_tests panel_tests scene_tests
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
@@ -33,6 +33,20 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ## 资源占用
 
 在 Release 下以 `BravoDeck.exe --tray` 启动。等待初始化完成后查看进程 PrivateMemorySize64 与 WorkingSet64，除以 1048576 得到 MiB。分别记录仅托盘和展开面板两种情况。面板打开时要合计两个进程的私有内存。为避免计入安装器和设备恢复工具，在这些操作结束后再采样。开发机 Windows x64 上一次托盘采样为 1,708,032 字节私有提交及 11,456,512 字节工作集。
+
+### 0.5.0 开发机对照
+
+使用 Windows x64、MSVC Release、96 DPI 和空闲的 SK02。隔离桌面的副本使用独立窗口及临时设置，关闭自动恢复和首选设备写入。每种状态稳定 1.8 秒后观察 5 秒。内存单位为 KiB，私有提交与工作集分别记录。表中不包含打开系统文件选择器的瞬时开销。
+
+| 视图 | 托盘私有提交 | 面板私有提交 | 合计私有提交 | 托盘工作集 | 面板工作集 | GDI 对象（托盘 / 面板） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 仅托盘 | 1480 | — | 1480 | 9284 | — | 7 / — |
+| Mini Deck | 1480 | 5692 | 7172 | 9284 | 31748 | 7 / 57 |
+| 完整面板 | 1480 | 6040 | 7520 | 9284 | 32428 | 7 / 66 |
+| 场景页 | 1480 | 6040 | 7520 | 9284 | 32472 | 7 / 69 |
+| 编辑并保存后 | 1384 | 6108 | 7492 | 9228 | 32784 | 7 / 72 |
+
+各空闲观察窗口中进程 CPU 时间增量均为 0 ms，受计时精度限制。另在隔离交互测试中反复打开、关闭名称编辑框 24 次，面板 GDI 对象数保持 72。不同机器、驱动和字体缓存的结果可能不同。
 
 ### 0.4.1 开发机对照
 

@@ -1,5 +1,6 @@
 #include "platform.h"
 #include "tray.h"
+#include "shortcuts.h"
 #include "ui/panel.h"
 #include "devices/history.h"
 #include <objbase.h>
@@ -14,6 +15,7 @@ constexpr int cmdOpen = 1, cmdExit = 2, cmdMini = 3;
 HANDLE checkJob{}, menuJob{};
 UINT taskbarCreated{};
 wstring cachedTip;
+Shortcuts shortcuts;
 
 wstring runCommand() {
     return L"\"" + executable() + L"\" --tray";
@@ -65,9 +67,11 @@ void show(UINT request) {
         if (request != showPanel)
             PostMessageW(panel, request, 0, 0);
     } else {
-        auto args = request == showSetup ? L"--setup-panel" : request == showMini ? L"--mini-panel" :
-                    request == showFull ? L"--full-panel" : L"--panel";
-        if (auto process = startChild(args))
+        wstring args = request == showSetup ? L"--setup-panel" : request == showMini ? L"--mini-panel" :
+                       request == showFull ? L"--full-panel" : L"--panel";
+        if (sceneRequest(request))
+            args = L"--scene-panel " + std::to_wstring(request - showScene);
+        if (auto process = startChild(args.c_str()))
             CloseHandle(process);
     }
 }
@@ -159,6 +163,12 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case reloadShortcut:
+        return wp < slotCount && shortcuts.sync(hwnd, int(wp));
+    case WM_HOTKEY:
+        if (const int slot = shortcuts.find(wp); slot >= 0)
+            show(showScene + slot);
+        return 0;
     case showPanel:
     case showSetup:
     case showMini:
@@ -220,6 +230,7 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        shortcuts.close(hwnd);
         if (menuJob)
             CloseHandle(menuJob);
         if (checkJob)
@@ -263,6 +274,9 @@ int runTray(HINSTANCE instance, const wstring& mode) {
     if (!hwnd)
         return 1;
     trayIcon(hwnd, NIM_ADD);
+    for (int slot = 0; slot < slotCount; ++slot)
+        if (!shortcuts.sync(hwnd, slot))
+            trayIcon(hwnd, NIM_MODIFY, L"场景快捷键被占用，请在场景页重新分配。");
     if (mode == L"--tray")
         schedule(hwnd);
     else
@@ -322,6 +336,9 @@ int entry(HINSTANCE instance, int argc, LPWSTR* argv) {
         return exportPanel(argv[2]);
     if (mode == L"--tray-menu")
         return runMenu();
+    if (mode == L"--scene-panel" && argc == 3 && wcslen(argv[2]) == 1 &&
+        argv[2][0] >= L'0' && argv[2][0] < L'0' + slotCount)
+        return runPanel(showScene + (argv[2][0] - L'0'));
     if (mode == L"--mini-panel" || mode == L"--full-panel")
         return runPanel(mode == L"--mini-panel" ? showMini : showFull);
     if (mode == L"--panel" || mode == L"--setup-panel")
