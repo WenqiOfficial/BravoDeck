@@ -5,8 +5,9 @@ namespace deck {
 // Use the same monotonic clock as WM_TIMER callers. A missing start time
 // means the control is already at its final state.
 struct PanelMotion {
-    static constexpr DWORD hoverMs = 96, pageMs = 144, dialMs = 136;
+    static constexpr DWORD hoverMs = 96, pageMs = 144, backMs = 128, innerMs = 112, dialMs = 136;
     ULONGLONG hover{}, page{}, dial{};
+    bool returning{}, inner{};
     float from{}, to{};
 
     static double progress(ULONGLONG start, ULONGLONG now, DWORD duration) {
@@ -19,8 +20,23 @@ struct PanelMotion {
     double highlight(ULONGLONG now) const {
         return .30 + .70 * progress(hover, now, hoverMs);
     }
+    DWORD duration() const { return inner ? innerMs : returning ? backMs : pageMs; }
+    void begin(ULONGLONG now, bool back, bool local) {
+        page = now;
+        returning = back;
+        inner = local;
+    }
+    double phase(ULONGLONG now) const { return progress(page, now, duration()); }
+    static constexpr double handoff = .35;
+    double incoming(ULONGLONG now) const {
+        const auto t = phase(now);
+        return t <= handoff ? 0. : (t - handoff) / (1. - handoff);
+    }
     int offset(ULONGLONG now) const {
-        return int(6. * (1. - progress(page, now, pageMs)) + .5);
+        if (inner)
+            return 0;
+        const int pixels = int(6. * (1. - incoming(now)) + .5);
+        return returning ? -pixels : pixels;
     }
     void track(ULONGLONG now, float visible, float target) {
         if (visible == target)
@@ -37,7 +53,7 @@ struct PanelMotion {
     bool active() const { return hover || page || dial; }
     void expire(ULONGLONG now) {
         if (now - hover >= hoverMs) hover = 0;
-        if (now - page >= pageMs) page = 0;
+        if (now - page >= duration()) page = 0;
         if (now - dial >= dialMs) dial = 0;
     }
 };

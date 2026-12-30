@@ -89,6 +89,8 @@ void Panel::sceneAction(Action action, int value) {
         s.reported = false;
     };
     auto reset = [&] {
+        if (s.mode != SceneMode::browse)
+            transition(true, 110);
         s.closeEdit();
         s.mode = SceneMode::browse;
         s.draft = {};
@@ -150,6 +152,8 @@ void Panel::sceneAction(Action action, int value) {
         case Action::slot:
             if (value < 0 || value >= slotCount)
                 return;
+            if (value != s.index && (!motion.page || motion.inner))
+                transition(value < s.index, 110);
             s.index = value;
             selectDefaults();
             s.keyConflict = s.current().key && !syncKey(value);
@@ -178,8 +182,8 @@ void Panel::sceneAction(Action action, int value) {
                 s.draft = current.scene;
             else
                 return;
+            transition(false, 110);
             s.mode = capturing ? SceneMode::capture : SceneMode::rename;
-            motion.page = 0;
             s.edit = CreateWindowExW(0, L"EDIT", s.draft.name.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                      0, 0, 0, 0, window, nullptr, GetModuleHandleW(nullptr), nullptr);
             if (!s.edit) {
@@ -194,10 +198,16 @@ void Panel::sceneAction(Action action, int value) {
             break;
         }
         case Action::deleteScene:
-            if (!empty) s.mode = SceneMode::remove;
+            if (!empty) {
+                transition(false, 306);
+                s.mode = SceneMode::remove;
+            }
             break;
         case Action::shortcut:
-            if (!empty) s.mode = SceneMode::shortcut;
+            if (!empty) {
+                transition(false, 306);
+                s.mode = SceneMode::shortcut;
+            }
             break;
         case Action::importScene:
         case Action::exportScene: {
@@ -214,6 +224,7 @@ void Panel::sceneAction(Action action, int value) {
                 const bool ok = writeSceneFile(path.c_str(), current.scene);
                 notify(ok ? L"场景已导出" : L"导出失败，请检查文件名和权限", !ok);
             } else if (auto incoming = readSceneFile(path.c_str())) {
+                transition(false, 110);
                 s.draft = *incoming;
                 s.mode = SceneMode::importing;
             } else

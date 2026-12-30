@@ -1,6 +1,7 @@
 #include "platform.h"
 #include "tray.h"
 #include "shortcuts.h"
+#include "update.h"
 #include "ui/panel.h"
 #include "devices/history.h"
 #include <objbase.h>
@@ -10,6 +11,14 @@ namespace {
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr UINT iconEvent = WM_APP + 10;
 constexpr UINT_PTR resumeTimer = 1, jobTimer = 2;
+constexpr UINT_PTR dailyTimer = 3, updateTimer = 4, cleanTimer = 5;
+HANDLE updateJob{};
+bool requestedUpdate{};
+DWORD available{};
+HANDLE installerJob{};
+bool fetching{};
+DWORD lastAttempt{};
+ULONGLONG updateStarted{};
 constexpr UINT cacheSnapshot = WM_APP + 11;
 constexpr int cmdOpen = 1, cmdExit = 2, cmdMini = 3;
 HANDLE checkJob{}, menuJob{};
@@ -152,6 +161,81 @@ void startMenu(HWND hwnd) {
         trayIcon(hwnd, NIM_MODIFY, L"无法打开托盘菜单。");
 }
 
+DWORD utcSeconds() {
+    FILETIME t{};
+    GetSystemTimeAsFileTime(&t);
+    return DWORD((((ULONGLONG(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10000000) - 11644473600ULL);
+}
+
+void scheduleUpdate(HWND hwnd) {
+    KillTimer(hwnd, dailyTimer);
+    if (!number(settings, updates::preference))
+        return;
+    const auto delay = updates::remaining(utcSeconds(), lastAttempt ? lastAttempt : number(settings, updates::lastCheck));
+    SetTimer(hwnd, dailyTimer, (delay ? delay : 30) * 1000, nullptr);
+}
+
+void updateProgress(HWND hwnd, updates::State state) {
+    if (auto panel = FindWindowW(panelClass, nullptr))
+        PostMessageW(panel, updates::progress, available, LPARAM(state));
+    if (state == updates::State::downloadFailed)
+        trayIcon(hwnd, NIM_MODIFY, L"更新未打开。请在设置中重试，或前往 GitHub 发布页。");
+}
+
+void fetchUpdate(HWND hwnd, bool automatic) {
+    if (!available || updateJob || installerJob)
+        return;
+    const auto args = (automatic ? L"--auto-update " : L"--fetch-update ") + updates::label(available);
+    KillTimer(hwnd, cleanTimer);
+    if (SetTimer(hwnd, updateTimer, 300, nullptr))
+        updateJob = startChild(args.c_str());
+    fetching = updateJob != nullptr;
+    if (!fetching)
+        KillTimer(hwnd, updateTimer);
+    updateProgress(hwnd, fetching ? updates::State::downloading : updates::State::downloadFailed);
+}
+
+void deliverUpdate(HWND hwnd, DWORD code) {
+    available = updates::valid(code) && code > updates::current ? code : 0;
+    if (requestedUpdate) {
+        if (auto panel = FindWindowW(panelClass, nullptr))
+            PostMessageW(panel, updates::result, code, 0);
+    } else if (available && number(settings, updates::preference)) {
+        fetchUpdate(hwnd, true);
+    }
+    requestedUpdate = false;
+}
+
+void requestUpdate(HWND hwnd, bool manual) {
+    if (!manual && !number(settings, updates::preference))
+        return;
+    if (fetching || installerJob) {
+        if (manual)
+            updateProgress(hwnd, fetching ? updates::State::downloading : updates::State::opened);
+        else
+            scheduleUpdate(hwnd);
+        return;
+    }
+    requestedUpdate |= manual;
+    if (updateJob)
+        return;
+    DWORD now = utcSeconds();
+    lastAttempt = now;
+    // Store only the attempt time. A failed connection must not turn a
+    // restart or repeated resume into a burst of automatic requests.
+    if (number(settings, updates::preference)) {
+        RegSetKeyValueW(HKEY_CURRENT_USER, settings, updates::lastCheck, REG_DWORD, &now, sizeof(now));
+        SetTimer(hwnd, dailyTimer, updates::day * 1000, nullptr);
+    }
+    updateStarted = GetTickCount64();
+    if (SetTimer(hwnd, updateTimer, 200, nullptr))
+        updateJob = startChild(L"--query-release");
+    if (!updateJob) {
+        KillTimer(hwnd, updateTimer);
+        deliverUpdate(hwnd, 0);
+    }
+}
+
 void schedule(HWND hwnd) {
     if (number(settings, L"AutoRecover"))
         SetTimer(hwnd, resumeTimer, 8000, nullptr);
@@ -163,6 +247,18 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case updates::request:
+        requestUpdate(hwnd, true);
+        return 0;
+    case updates::fetch:
+        if (wp && wp == available && !updateJob && !installerJob)
+            fetchUpdate(hwnd, false);
+        else if (auto panel = FindWindowW(panelClass, nullptr))
+            PostMessageW(panel, updates::progress, wp, LPARAM(updates::State::downloadFailed));
+        return 0;
+    case updates::reschedule:
+        scheduleUpdate(hwnd);
+        return 0;
     case reloadShortcut:
         return wp < slotCount && shortcuts.sync(hwnd, int(wp));
     case WM_HOTKEY:
@@ -194,11 +290,53 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_POWERBROADCAST:
         // RESUMESUSPEND can follow the same wake much later, when the user returns.
-        if (wp == PBT_APMRESUMEAUTOMATIC)
+        if (wp == PBT_APMRESUMEAUTOMATIC) {
             schedule(hwnd);
+            scheduleUpdate(hwnd);
+        }
         return TRUE;
     case WM_TIMER:
-        if (wp == resumeTimer) {
+        if (wp == cleanTimer) {
+            KillTimer(hwnd, cleanTimer);
+            updates::cleanPending();
+        } else if (wp == updateTimer && installerJob) {
+            if (WaitForSingleObject(installerJob, 0) == WAIT_TIMEOUT)
+                return 0;
+            CloseHandle(installerJob);
+            installerJob = nullptr;
+            KillTimer(hwnd, updateTimer);
+            if (!updates::cleanPending())
+                SetTimer(hwnd, cleanTimer, 8000, nullptr);
+            updateProgress(hwnd, updates::State::done);
+        } else if (wp == dailyTimer) {
+            KillTimer(hwnd, dailyTimer);
+            requestUpdate(hwnd, false);
+        } else if (wp == updateTimer && updateJob) {
+            DWORD code{};
+            auto state = WaitForSingleObject(updateJob, 0);
+            if (state == WAIT_TIMEOUT && (fetching || GetTickCount64() - updateStarted < 20000))
+                return 0;
+            if (state == WAIT_OBJECT_0)
+                GetExitCodeProcess(updateJob, &code);
+            CloseHandle(updateJob);
+            updateJob = nullptr;
+            KillTimer(hwnd, updateTimer);
+            if (fetching) {
+                fetching = false;
+                if (code)
+                    installerJob = OpenProcess(SYNCHRONIZE, FALSE, code);
+                if (installerJob && SetTimer(hwnd, updateTimer, 1500, nullptr)) {
+                    updateProgress(hwnd, updates::State::opened);
+                } else {
+                    if (installerJob)
+                        CloseHandle(installerJob);
+                    installerJob = nullptr;
+                    SetTimer(hwnd, cleanTimer, 8000, nullptr);
+                    updateProgress(hwnd, code ? updates::State::done : updates::State::downloadFailed);
+                }
+            } else
+                deliverUpdate(hwnd, code);
+        } else if (wp == resumeTimer) {
             KillTimer(hwnd, resumeTimer);
             if (!checkJob && number(settings, L"AutoRecover")) {
                 checkJob = launch(L"--check");
@@ -231,6 +369,10 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY:
         shortcuts.close(hwnd);
+        if (updateJob)
+            CloseHandle(updateJob);
+        if (installerJob)
+            CloseHandle(installerJob);
         if (menuJob)
             CloseHandle(menuJob);
         if (checkJob)
@@ -274,6 +416,9 @@ int runTray(HINSTANCE instance, const wstring& mode) {
     if (!hwnd)
         return 1;
     trayIcon(hwnd, NIM_ADD);
+    scheduleUpdate(hwnd);
+    if (!updates::cleanPending())
+        SetTimer(hwnd, cleanTimer, 8000, nullptr);
     for (int slot = 0; slot < slotCount; ++slot)
         if (!shortcuts.sync(hwnd, slot))
             trayIcon(hwnd, NIM_MODIFY, L"场景快捷键被占用，请在场景页重新分配。");
@@ -336,6 +481,10 @@ int entry(HINSTANCE instance, int argc, LPWSTR* argv) {
         return exportPanel(argv[2]);
     if (mode == L"--tray-menu")
         return runMenu();
+    if (mode == L"--query-release")
+        return int(updates::query());
+    if ((mode == L"--auto-update" || mode == L"--fetch-update") && argc == 3)
+        return int(updates::download(updates::version(argv[2]), mode == L"--auto-update"));
     if (mode == L"--scene-panel" && argc == 3 && wcslen(argv[2]) == 1 &&
         argv[2][0] >= L'0' && argv[2][0] < L'0' + slotCount)
         return runPanel(showScene + (argv[2][0] - L'0'));
@@ -366,7 +515,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 1;
     const bool tray = argc < 2 || !wcscmp(argv[1], L"--tray") || !wcscmp(argv[1], L"--setup") ||
                       !wcscmp(argv[1], L"--first-run") || !wcscmp(argv[1], L"--mini") ||
-                      !wcscmp(argv[1], L"--tray-menu");
+                      !wcscmp(argv[1], L"--tray-menu") || !wcscmp(argv[1], L"--query-release");
     auto hr = tray ? E_FAIL : CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int code = deck::entry(instance, argc, argv);
     LocalFree(argv);

@@ -8,6 +8,7 @@
 #include "placement.h"
 #include "motion.h"
 #include "app/shortcuts.h"
+#include "app/update.h"
 #include <chrono>
 #include <memory>
 #include <map>
@@ -19,6 +20,7 @@ enum class Page
     mixer,
     scenes,
     settings,
+    updates,
     selectDevice,
     recovery,
     levels
@@ -68,6 +70,10 @@ enum class Action
     cycle,
     startup,
     automatic,
+    checkUpdate,
+    autoUpdate,
+    downloadUpdate,
+    openRelease,
     online,
     offline,
     vendor,
@@ -117,12 +123,16 @@ constexpr RECT meterStrip{27, 169, 386, 237};
 constexpr RECT meterBars{55, 174, 374, 207};
 constexpr RECT dialArea{409, 68, 555, 214};
 constexpr RECT scoreArea{24, 120, 552, 389};
+constexpr RECT updateLightArea{41, 133, 53, 145};
 RECT scaled(RECT area, UINT dpi);
 struct DeviceScan;
 
 struct PaintCache {
     HDC dc{};
     HBITMAP strip{};
+    HBITMAP outgoing{};
+    RECT body{};
+    void dropFrame();
     std::map<std::tuple<int, int, int>, HFONT> fonts;
     PaintCache() = default;
     PaintCache(const PaintCache&) = delete;
@@ -158,6 +168,7 @@ struct Panel {
     UINT dpi{96};
     Placement placement;
     ScenePage scenes;
+    updates::View update;
     bool movingWindow{};
     std::vector<Device> hardware;
     Device selected;
@@ -210,6 +221,10 @@ struct Panel {
     void retryScan();
     void finishScan();
     void change(Page target);
+    void syncUpdateIndicator();
+    void setUpdateState(updates::State state, DWORD remote);
+    void transition(bool back, int top = 50);
+    void transition(bool back, RECT bounds);
     void notify(const wstring& text, bool failed = false);
     void animate();
     void stopMotion();
