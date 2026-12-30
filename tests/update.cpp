@@ -19,9 +19,14 @@ int main() {
     CHECK(remaining(200000, 200000) == day && remaining(200000, 200000 - day + 1) == 1);
     CHECK(remaining(200000, 200000 - day) == 0);
     View view{State::done, current};
-    CHECK(!view.newer());
+    CHECK(!view.newer() && view.releaseUrl() == history);
+    view.remote = version(L"0.0.0");
+    CHECK(!view.newer() && view.releaseUrl() == history);
+    view = {State::failed};
+    CHECK(!view.newer() && view.releaseUrl() == latest);
+    view.state = State::done;
     view.remote = version(L"999.999.999");
-    CHECK(view.newer());
+    CHECK(view.newer() && view.releaseUrl() == wstring(release) + L"999.999.999");
     view.state = State::downloading;
     CHECK(view.working() && view.busy() && view.newer());
     view.state = State::opened;

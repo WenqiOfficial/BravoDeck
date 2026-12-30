@@ -6,8 +6,7 @@ namespace deck {
 // means the control is already at its final state.
 struct PanelMotion {
     static constexpr DWORD hoverMs = 96, pageMs = 144, backMs = 128, innerMs = 112, dialMs = 136;
-    ULONGLONG hover{}, page{}, dial{}, toggle{};
-    double toggleFrom{};
+    ULONGLONG hover{}, page{}, dial{};
     bool returning{}, inner{};
     float from{}, to{};
 
@@ -51,15 +50,11 @@ struct PanelMotion {
     float position(ULONGLONG now) const {
         return float(from + (to - from) * progress(dial, now, dialMs));
     }
-    double switchPosition(ULONGLONG now, bool enabled) const {
-        return toggleFrom + (double(enabled) - toggleFrom) * progress(toggle, now, innerMs);
-    }
-    bool active() const { return hover || page || dial || toggle; }
+    bool active() const { return hover || page || dial; }
     void expire(ULONGLONG now) {
         if (now - hover >= hoverMs) hover = 0;
         if (now - page >= duration()) page = 0;
         if (now - dial >= dialMs) dial = 0;
-        if (now - toggle >= innerMs) toggle = 0;
     }
 };
 } // namespace deck

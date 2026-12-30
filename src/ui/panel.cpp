@@ -332,7 +332,7 @@ void Panel::setMini(bool mini) {
 
 void Panel::syncUpdateIndicator() {
     if (page == Page::updates && update.working() && !reducedMotion && !hidden)
-        SetTimer(window, updateTimer, 32, nullptr);
+        SetTimer(window, updateTimer, 64, nullptr);
     else
         KillTimer(window, updateTimer);
 }
@@ -340,7 +340,7 @@ void Panel::syncUpdateIndicator() {
 void Panel::setUpdateState(updates::State state, DWORD remote) {
     const bool visible = page == Page::updates && !hidden;
     if (visible && !motion.page && update.state != state)
-        transition(update.busy(), {26, 108, 549, 356});
+        transition(update.busy(), {24, 104, 551, 326});
     update.state = state;
     update.remote = remote;
     if (!visible)
@@ -698,9 +698,6 @@ void Panel::command(Control c) {
     }
     case Action::autoUpdate:
         if (toggle(updates::preference, !update.enabled)) {
-            const auto now = GetTickCount64();
-            motion.toggleFrom = motion.switchPosition(now, update.enabled);
-            motion.toggle = now;
             update.enabled = !update.enabled;
             if (auto tray = FindWindowW(trayClass, nullptr))
                 PostMessageW(tray, updates::reschedule, 0, 0);
@@ -716,8 +713,7 @@ void Panel::command(Control c) {
         break;
     }
     case Action::openRelease: {
-        const auto url = update.newer() ? wstring(updates::release) + updates::label(update.remote)
-                                        : wstring(updates::latest);
+        const auto url = update.releaseUrl();
         if (INT_PTR(ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
             notify(L"无法打开 GitHub 发布页", true);
         break;
@@ -1055,7 +1051,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case updateTimer:
             if (page == Page::updates && update.working() && !reducedMotion && !motion.page) {
-                const RECT area = scaled(updateSymbolArea(update), dpi);
+                const RECT area = scaled(updateLightArea, dpi);
                 InvalidateRect(window, &area, FALSE);
             }
             break;
@@ -1084,7 +1080,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (!motionRunning)
                 break;
             const auto now = GetTickCount64();
-            const bool dialOnly = motion.dial && !motion.hover && !motion.page && !motion.toggle;
+            const bool dialOnly = motion.dial && !motion.hover && !motion.page;
             motion.expire(now);
             if (!motion.page)
                 paintCache.dropFrame();

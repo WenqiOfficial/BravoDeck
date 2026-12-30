@@ -123,10 +123,7 @@ constexpr RECT meterStrip{27, 169, 386, 237};
 constexpr RECT meterBars{55, 174, 374, 207};
 constexpr RECT dialArea{409, 68, 555, 214};
 constexpr RECT scoreArea{24, 120, 552, 389};
-inline RECT updateSymbolArea(const updates::View& view) {
-    const int y = view.state == updates::State::checking ? 173 : view.busy() ? 159 : 128;
-    return {250, y, 326, y + 76};
-}
+constexpr RECT updateLightArea{41, 133, 53, 145};
 RECT scaled(RECT area, UINT dpi);
 struct DeviceScan;
 

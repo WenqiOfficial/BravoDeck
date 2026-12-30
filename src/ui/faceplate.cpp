@@ -686,138 +686,54 @@ class Face {
         }
         key(Action::cancelScene, 295, 405, 256, 44, L"取消");
     }
-    void updateSymbol() {
-        using updates::State;
+    void updateLight() {
         const auto& u = p.update;
-        const bool failed = u.state == State::failed || u.state == State::downloadFailed;
-        const bool ready = u.state == State::done && !u.newer();
-        const Color accent = failed ? RGB(255, 151, 124) : ready ? green : amber;
-        const bool moving = !p.reducedMotion && u.working();
-        const double turn = moving ? double(GetTickCount64() % 1200) / 1200 : 0.;
-        // A small ring in the style of the volume scale. Only the moving
-        // highlight denotes activity; no estimated progress or percentage.
-        const auto bounds = updateSymbolArea(u);
-        const int side = bounds.right - bounds.left;
-        const int n = std::clamp(MulDiv(side, p.dpi, 96), 1, 304);
-        const double scale = double(n) / side;
-        std::vector<DWORD> pixels(n * n, dibColor(glass));
-        for (int i = 0; i < 36; ++i) {
-            const double t = i / 36.;
-            const double a = (360 * t - 90) * rad;
-            const double dx = std::cos(a), dy = std::sin(a);
-            const double trail = std::fmod(t - turn + 1., 1.);
-            const auto color = blend(glass, accent, moving ? .13 + .87 * trail * trail * trail * trail :
-                                      i % 3 == 0 ? .92 : .48);
-            const double cx = (.5 * side + 32 * dx) * scale, cy = (.5 * side + 32 * dy) * scale;
-            const int reach = int(5 * scale + 1);
-            for (int row = std::max(0, int(cy) - reach); row < std::min(n, int(cy) + reach + 1); ++row) {
-                for (int col = std::max(0, int(cx) - reach); col < std::min(n, int(cx) + reach + 1); ++col) {
-                    double x = (col + .5 - cx) / scale, y = (row + .5 - cy) / scale;
-                    const double len = i % 3 == 0 ? 2.5 : 1.5;
-                    const double along = std::clamp(x * dx + y * dy, -len, len);
-                    x -= along * dx;
-                    y -= along * dy;
-                    const auto k = std::clamp(.5 + (1. - std::sqrt(x * x + y * y)) * scale, 0., 1.);
-                    if (k > 0.)
-                        pixels[row * n + col] = dibColor(blend(glass, color, k));
-                }
-            }
+        auto color = u.state == updates::State::done && !u.newer() ? green : amber;
+        if (u.working() && !p.reducedMotion) {
+            const auto phase = double(GetTickCount64() % 1600) / 1600;
+            color = blend(glass, amber, .7 - .3 * std::cos(360 * phase * rad));
         }
-        BITMAPINFO info{};
-        auto& h = info.bmiHeader;
-        h.biSize = sizeof(h);
-        h.biWidth = n;
-        h.biHeight = -n;
-        h.biPlanes = 1;
-        h.biBitCount = 32;
-        StretchDIBits(dc, bounds.left, bounds.top + yOffset, side, side, 0, 0, n, n,
-                      pixels.data(), &info, DIB_RGB_COLORS, SRCCOPY);
-        const auto symbol = failed ? L"\uE7BA" : ready ? L"\uE73E" :
-                            u.state == State::opened ? L"\uE8A7" :
-                            u.newer() ? L"\uE896" : L"\uE895";
-        text(bounds.left, bounds.top, side, side, symbol, 31, accent, DT_CENTER, 400, 3);
+        led(updateLightArea.left + 6, updateLightArea.top + 6, color, true);
     }
-
     void updatePage() {
         using updates::State;
         const auto& u = p.update;
-        section(24, 72, 527, L"软件更新", L"当前版本  " APP_VERSION);
-        well(24, 105, 527, 253, glass);
-        updateSymbol();
-
-        wstring title;
-        PCWSTR detail = nullptr;
-        PCWSTR link = L"查看更新内容";
-        PCWSTR buttonText = nullptr;
-        Action primary = Action::checkUpdate;
+        const bool available = u.newer();
+        const bool failed = u.state == State::failed || u.state == State::downloadFailed;
+        PCWSTR title = L"正在检查更新…";
         switch (u.state) {
-        case State::checking:
-            title = L"正在检查更新…";
+        case State::done:
+            title = available ? L"有新版本可用" :
+                    u.remote == updates::current ? L"已是最新版本" : L"暂无可用更新";
             break;
-        case State::downloading:
-            title = L"正在下载更新…";
-            detail = L"下载完成后会打开安装向导";
-            break;
-        case State::opened:
-            title = L"等待确认安装";
-            detail = L"请在安装向导中继续";
-            break;
-        case State::failed:
-            title = L"暂时无法检查更新";
-            link = L"手动下载";
-            buttonText = L"重试";
-            break;
-        case State::downloadFailed:
-            title = L"更新未完成";
-            link = L"手动下载";
-            primary = Action::downloadUpdate;
-            buttonText = L"重新下载";
-            break;
-        default:
-            if (u.newer()) {
-                title = L"发现新版本 " + updates::label(u.remote);
-                primary = Action::downloadUpdate;
-                buttonText = L"立即更新";
-            } else {
-                title = u.remote == updates::current ? L"已是最新版本" : L"暂无可用更新";
-                buttonText = L"重新检查";
-                if (u.remote < updates::current)
-                    link = L"查看正式版";
-            }
-            break;
+        case State::failed: title = L"暂时无法检查更新"; break;
+        case State::downloading: title = L"正在下载更新…"; break;
+        case State::opened: title = L"请在安装向导中确认"; break;
+        case State::downloadFailed: title = L"更新未完成"; break;
+        default: break;
         }
-        const int titleY = updateSymbolArea(u).bottom + 5;
-        text(40, titleY, 496, 36, title, 22, paper, DT_CENTER, 700);
-        if (detail)
-            text(40, titleY + 39, 496, 27, detail, 14, sub, DT_CENTER);
-        if (buttonText) {
-            const auto id = control(Action::openRelease, 219, 245, 138, 29);
-            const auto color = p.focus == id || p.hover == id ? amber : sub;
-            const int y = 245 + int(p.pressed == id);
-            text(224, y, 111, 29, link, 13, color, DT_CENTER);
-            text(279 + int(wcslen(link)) * 7, y, 19, 29, L"\uE8A7", 12, color, DT_CENTER, 400, 3);
-            key(primary, 193, 290, 190, 42, buttonText, 0, u.newer() || u.state == State::failed,
-                primary != Action::downloadUpdate || !p.process);
-        }
-        text(25, 388, 384, 26, L"自动更新", 16, paper, DT_LEFT, 600);
-        text(25, 418, 384, 24, L"每天检查并下载新版本，安装前由你确认。", 14, sub);
-        const auto id = control(Action::autoUpdate, 421, 391, 130, 48);
-        p.controls.back().button = true;
-        const double pos = p.motion.switchPosition(GetTickCount64(), u.enabled);
-        text(421, 391, 46, 48, u.enabled ? L"已开启" : L"已关闭", 13, blend(sub, amber, pos), DT_RIGHT);
-        const int y = 399;
-        well(479, y, 72, 32, blend(glass, RGB(150, 79, 30), pos));
-        if (p.focus == id)
-            FrameRect(dc, &id.rect, HBRUSH(GetStockObject(WHITE_BRUSH)));
-        const int x = 482 + int(34 * pos + .5);
-        const auto top = blend(RGB(92, 98, 103), paper, p.hover == id ? hoverAmount * .2 : 0.);
-        rect(x - 1, y + 2, 34, 28, ink);
-        gradient(x, y + 3, 32, 26, p.pressed == id ? face : top, RGB(47, 52, 56));
-        rect(x, y + 3, 32, 1, blend(sub, paper, pos));
-        for (int i = 12; i <= 20; i += 4) {
-            rect(x + i, y + 10, 1, 12, ink);
-            rect(x + i + 1, y + 10, 1, 12, RGB(99, 104, 109));
-        }
+
+        section(24, 77, 527, L"软件更新");
+        well(24, 110, 527, 154, glass);
+        updateLight();
+        text(64, 117, 466, 44, title, 17, paper, DT_LEFT, 700);
+        rect(44, 166, 487, 1, rim);
+        text(44, 174, 180, 36, L"当前版本", 13, sub);
+        text(224, 174, 307, 36, APP_VERSION, 15, paper, DT_RIGHT, 500, 1);
+        text(44, 212, 180, 36, L"最新正式版", 13, sub);
+        text(224, 212, 307, 36, updates::label(u.remote), 15, available ? amber : paper, DT_RIGHT, 500, 1);
+
+        const auto notes = failed ? L"手动下载" : available ? L"查看更新内容" : L"版本历史";
+        const auto action = u.state == State::downloadFailed ? L"重新下载" :
+                            failed ? L"重试" : available ? L"立即更新" : L"重新检查";
+        key(Action::openRelease, 24, 284, 256, 38, notes, 0, false, !u.busy());
+        key(available ? Action::downloadUpdate : Action::checkUpdate, 295, 284, 256, 38, action, 0,
+            !u.busy() && (available || failed), !u.busy() && (!available || !p.process));
+
+        rect(24, 359, 527, 1, ink);
+        rect(24, 360, 527, 1, rim);
+        settingSwitch(Action::autoUpdate, 24, L"自动更新", u.enabled, true, 397);
+        text(295, 397, 256, 38, L"有新版时自动下载，安装前询问", 13, sub, DT_RIGHT);
     }
     void subpage() {
         if (p.page == Page::updates)
@@ -1085,7 +1001,7 @@ class Face {
         case Part::meters: return meters();
         case Part::strip: return strip();
         case Part::score: return scoreDisplay();
-        case Part::update: return updateSymbol();
+        case Part::update: return updateLight();
         case Part::full: break;
         }
         p.controls.clear();
@@ -1274,11 +1190,8 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
     const auto score = scaled(scoreArea, p.dpi);
     const bool scoreOnly = !p.motion.page && p.page == Page::recovery && p.tab == DiagnosticTab::listen &&
                            !p.diagnosis.time.empty() && p.test && EqualRect(&dirty, &score);
-    bool symbolOnly = false;
-    if (p.page == Page::updates && !p.motion.page) {
-        const auto symbol = scaled(updateSymbolArea(p.update), p.dpi);
-        symbolOnly = EqualRect(&dirty, &symbol);
-    }
+    const auto light = scaled(updateLightArea, p.dpi);
+    const bool lightOnly = p.page == Page::updates && !p.motion.page && EqualRect(&dirty, &light);
     auto& cache = p.paintCache;
     if (!cache.dc)
         cache.dc = CreateCompatibleDC(output);
@@ -1298,7 +1211,7 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
     SetViewportExtEx(dc, size.right, size.bottom, nullptr);
     SetViewportOrgEx(dc, -dirty.left, -dirty.top, nullptr);
     Face(p, dc).draw(dialOnly ? Face::Part::knob : barsOnly ? Face::Part::meters : stripOnly ? Face::Part::strip :
-                     scoreOnly ? Face::Part::score : symbolOnly ? Face::Part::update : Face::Part::full);
+                     scoreOnly ? Face::Part::score : lightOnly ? Face::Part::update : Face::Part::full);
     SetMapMode(dc, MM_TEXT);
     SetViewportOrgEx(dc, 0, 0, nullptr);
     overlay(p, dc, dirty);

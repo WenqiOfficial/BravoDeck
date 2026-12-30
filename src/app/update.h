@@ -8,6 +8,7 @@ constexpr UINT request = WM_APP + 21, result = WM_APP + 22, reschedule = WM_APP 
 constexpr DWORD day = 24 * 60 * 60;
 constexpr PCWSTR preference = L"AutoUpdateSetup";
 constexpr PCWSTR lastCheck = L"UpdateAttemptUtc";
+constexpr PCWSTR history = L"https://github.com/WenqiOfficial/BravoDeck/releases";
 constexpr PCWSTR latest = L"https://github.com/WenqiOfficial/BravoDeck/releases/latest";
 constexpr std::wstring_view release = L"https://github.com/WenqiOfficial/BravoDeck/releases/tag/v";
 
@@ -69,6 +70,11 @@ struct View {
     bool newer() const { return valid(remote) && remote > current; }
     bool working() const { return state == State::checking || state == State::downloading; }
     bool busy() const { return working() || state == State::opened; }
+    wstring releaseUrl() const {
+        if (newer())
+            return wstring(release) + label(remote);
+        return state == State::failed ? latest : history;
+    }
 };
 DWORD query();
 DWORD download(DWORD code, bool automatic);
