@@ -8,6 +8,7 @@
 #include "placement.h"
 #include "motion.h"
 #include "app/shortcuts.h"
+#include "app/update.h"
 #include <chrono>
 #include <memory>
 #include <map>
@@ -19,6 +20,7 @@ enum class Page
     mixer,
     scenes,
     settings,
+    updates,
     selectDevice,
     recovery,
     levels
@@ -68,6 +70,10 @@ enum class Action
     cycle,
     startup,
     automatic,
+    checkUpdate,
+    autoUpdate,
+    downloadUpdate,
+    openRelease,
     online,
     offline,
     vendor,
@@ -123,6 +129,9 @@ struct DeviceScan;
 struct PaintCache {
     HDC dc{};
     HBITMAP strip{};
+    HBITMAP outgoing{};
+    RECT body{};
+    void dropFrame();
     std::map<std::tuple<int, int, int>, HFONT> fonts;
     PaintCache() = default;
     PaintCache(const PaintCache&) = delete;
@@ -158,6 +167,7 @@ struct Panel {
     UINT dpi{96};
     Placement placement;
     ScenePage scenes;
+    updates::View update;
     bool movingWindow{};
     std::vector<Device> hardware;
     Device selected;
@@ -210,6 +220,7 @@ struct Panel {
     void retryScan();
     void finishScan();
     void change(Page target);
+    void transition(bool back, int top = 50);
     void notify(const wstring& text, bool failed = false);
     void animate();
     void stopMotion();

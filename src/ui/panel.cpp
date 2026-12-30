@@ -276,6 +276,7 @@ void Panel::stopMotion() {
     if (motionRunning)
         KillTimer(window, motionTimer);
     motionRunning = false;
+    paintCache.dropFrame();
     motion = {};
     knob = audio.gain;
 }
@@ -330,6 +331,8 @@ void Panel::setMini(bool mini) {
 }
 
 void Panel::change(Page target) {
+    if (page != target)
+        transition(target == Page::mixer || (page == Page::updates && target == Page::settings));
     if (page == Page::scenes) {
         scenes.closeEdit();
         scenes = {};
@@ -341,8 +344,6 @@ void Panel::change(Page target) {
     page = target;
     controls.clear();
     hover = pressed = focus = {};
-    // The mixer has fixed dirty regions for the meter and flip. Keep it anchored.
-    motion.page = page == Page::mixer ? 0 : GetTickCount64();
     if (!process)
         message.clear();
     error = false;
@@ -351,6 +352,8 @@ void Panel::change(Page target) {
         startup = autoStart();
         automatic = number(settings, L"AutoRecover") != 0;
     }
+    if (target == Page::updates)
+        update.enabled = number(settings, updates::preference) != 0;
     if (target == Page::recovery) {
         tab = DiagnosticTab::status;
         scan();
@@ -382,6 +385,7 @@ void Panel::gain(float value, int c) {
 void Panel::diagnosePage(DiagnosticTab target) {
     if (page != Page::recovery || tab == target)
         return;
+    transition(target < tab, 110);
     cancelTest();
     confirmation = Action::none;
     tab = target;
@@ -456,6 +460,7 @@ void Panel::confirmAction() {
     if (page != Page::recovery || tab != DiagnosticTab::history || process || test || pending)
         return;
     const auto action = confirmation;
+    transition(true, 315);
     confirmation = Action::none;
     controls.clear();
     focus = hover = {};
@@ -521,7 +526,7 @@ void Panel::command(Control c) {
             DestroyWindow(window);
         return;
     case Action::back:
-        change(Page::mixer);
+        change(page == Page::updates ? Page::settings : Page::mixer);
         break;
     case Action::options:
         change(page == Page::settings ? Page::mixer : Page::settings);
@@ -638,12 +643,14 @@ void Panel::command(Control c) {
     case Action::cycle:
     case Action::clearHistory:
         if (page == Page::recovery && tab == DiagnosticTab::history && !process && !test) {
+            transition(false, 315);
             confirmation = a;
             controls.clear();
             focus = hover = {};
         }
         break;
     case Action::cancelConfirm:
+        transition(true, 315);
         confirmation = Action::none;
         controls.clear();
         focus = hover = {};
@@ -651,6 +658,41 @@ void Panel::command(Control c) {
     case Action::confirm:
         confirmAction();
         break;
+    case Action::checkUpdate: {
+        if (page != Page::updates)
+            change(Page::updates);
+        if (update.busy())
+            break;
+        message.clear();
+        auto tray = FindWindowW(trayClass, nullptr);
+        update.remote = 0;
+        update.state = tray && PostMessageW(tray, updates::request, 0, 0) ?
+                       updates::State::checking : updates::State::failed;
+        break;
+    }
+    case Action::autoUpdate:
+        if (toggle(updates::preference, !update.enabled)) {
+            update.enabled = !update.enabled;
+            if (auto tray = FindWindowW(trayClass, nullptr))
+                PostMessageW(tray, updates::reschedule, 0, 0);
+        } else
+            notify(L"无法保存更新设置", true);
+        break;
+    case Action::downloadUpdate: {
+        if (!update.newer() || update.busy() || process || test)
+            break;
+        auto tray = FindWindowW(trayClass, nullptr);
+        update.state = tray && PostMessageW(tray, updates::fetch, update.remote, 0) ?
+                       updates::State::downloading : updates::State::downloadFailed;
+        break;
+    }
+    case Action::openRelease: {
+        const auto url = update.newer() ? wstring(updates::release) + updates::label(update.remote)
+                                        : wstring(updates::latest);
+        if (INT_PTR(ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+            notify(L"无法打开 GitHub 发布页", true);
+        break;
+    }
     case Action::startup:
         if (!setAutoStart(!startup))
             notify(L"开机启动设置失败", true);
@@ -956,6 +998,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         finishMove();
         return 0;
     case WM_DPICHANGED: {
+        stopMotion();
         paintCache.clear();
         auto r = reinterpret_cast<RECT*>(lp);
         const auto work = workArea(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)).rcWork;
@@ -1006,6 +1049,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             const auto now = GetTickCount64();
             const bool dialOnly = motion.dial && !motion.hover && !motion.page;
             motion.expire(now);
+            if (!motion.page)
+                paintCache.dropFrame();
             knob = motion.dial ? motion.position(now) : audio.gain;
             if (!motion.active())
                 stopMotion();
@@ -1065,6 +1110,23 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (!hidden && page == Page::recovery)
             SetTimer(window, scanTimer, 400, nullptr);
         return 0;
+    case updates::result:
+        if (update.state == updates::State::checking) {
+            update.remote = DWORD(wp);
+            update.state = updates::valid(update.remote) ? updates::State::done : updates::State::failed;
+            if (page == Page::updates)
+                InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    case updates::progress:
+        if (updates::valid(DWORD(wp)) && wp > updates::current &&
+            lp >= LPARAM(updates::State::done) && lp <= LPARAM(updates::State::downloadFailed)) {
+            update.remote = DWORD(wp);
+            update.state = updates::State(lp);
+            if (page == Page::updates)
+                InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
     case showSetup:
         setMini(false);
         change(Page::settings);
@@ -1103,7 +1165,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONDBLCLK:
         // A second press can land on the next step's confirmation or command.
-        if (page == Page::scenes)
+        if (page == Page::scenes || motion.page)
             return 0;
         if (page == Page::mixer && x >= 19 && x < 394 && y >= 67 && y < 246) {
             setMini(!placement.mini);
@@ -1169,7 +1231,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             else if (page == Page::mixer)
                 SendMessageW(window, WM_CLOSE, 0, 0);
             else
-                change(Page::mixer);
+                command({{}, Action::back, 0, true});
         } else {
             auto it = std::find(controls.begin(), controls.end(), focus);
             if (wp == VK_TAB && !controls.empty()) {

@@ -26,6 +26,17 @@ int main() {
     CHECK(!motion.page && motion.active() && motion.position(1144) < halfway);
     motion.expire(1204);
     CHECK(!motion.active() && motion.position(1204) == 0.f);
+    motion.begin(1500, true, false);
+    CHECK(motion.active() && motion.offset(1500) == -6 && motion.phase(1500) == 0.);
+    CHECK(motion.phase(1564) == .875 && motion.offset(1564) == -1);
+    CHECK(motion.incoming(1510) == 0. && motion.incoming(1550) > 0.);
+    motion.begin(1564, false, true);
+    CHECK(motion.phase(1564) == 0. && motion.offset(1564) == 0);
+    motion.expire(1676);
+    CHECK(!motion.active() && motion.phase(1676) == 1.);
+    motion.begin(2000, true, false);
+    motion.expire(2128);
+    CHECK(!motion.active() && motion.offset(2128) == 0);
 
     const RECT left{-1920, -240, 0, 800}, primary{0, 36, 1920, 1080};
     for (UINT dpi : {96, 120, 144, 192}) {

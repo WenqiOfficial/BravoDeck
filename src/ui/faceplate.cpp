@@ -291,7 +291,7 @@ class Face {
         stroke(end - 18, 27, end - 12, 21, sub);
         if (p.page == Page::mixer)
             icon(Action::compact, 401, L"\uE73F");
-        icon(Action::options, 443, L"\uE713", p.page == Page::settings);
+        icon(Action::options, 443, L"\uE713", p.page == Page::settings || p.page == Page::updates);
         icon(Action::minimize, 485, L"\uE921");
         icon(Action::close, 527, L"\uE8BB");
     }
@@ -536,8 +536,8 @@ class Face {
                 ms == p.asio.delay, canEdit, 1, 15);
         }
     }
-    void settingSwitch(Action a, int x, PCWSTR label, bool on, bool enabled) {
-        const int y = 110 + button(a, x, 110, 256, 38, 0, on, enabled, false);
+    void settingSwitch(Action a, int x, PCWSTR label, bool on, bool enabled, int top = 110) {
+        const int y = top + button(a, x, top, 256, 38, 0, on, enabled, false);
         text(x + 14, y, 180, 38, label, 14, !enabled ? dim : on ? amber : paper, DT_LEFT, 600);
         well(x + 197, y + 9, 47, 20, glass);
         led(x + 209, y + 19, green, on);
@@ -686,7 +686,38 @@ class Face {
         }
         key(Action::cancelScene, 295, 405, 256, 44, L"取消");
     }
+    void updatePage() {
+        const auto& u = p.update;
+        const bool checking = u.state == updates::State::checking;
+        const bool failed = u.state == updates::State::failed;
+        const bool found = u.newer();
+        section(24, 77, 527, L"软件更新", L"Windows  /  x64");
+        well(24, 110, 527, 178, glass);
+        gradient(29, 115, 517, 168, RGB(25, 29, 28), RGB(13, 17, 17));
+        text(40, 131, 225, 24, L"当前版本", 14, sub, DT_CENTER);
+        text(311, 131, 225, 24, L"最新正式版", 14, sub, DT_CENTER);
+        text(40, 158, 225, 52, APP_VERSION, 32, paper, DT_CENTER, 600, 1);
+        text(311, 158, 225, 52, updates::label(u.remote), 32, found ? amber : paper, DT_CENTER, 600, 1);
+        rect(287, 135, 1, 72, rim);
+        rect(45, 222, 486, 1, rim);
+        const auto status = checking ? L"正在检查更新…" : failed ? L"检查失败，请检查网络" :
+                            u.state == updates::State::downloading ? L"正在下载并校验…" :
+                            u.state == updates::State::opened ? L"已打开安装向导" :
+                            u.state == updates::State::downloadFailed ? L"更新未打开，请重试" :
+                            found ? L"发现新版本" : u.remote < updates::current ?
+                            L"当前版本高于正式版" : L"已是最新版本";
+        led(55, 252, checking || failed || found ? amber : green, true);
+        text(70, 232, 318, 40, status, 15, found ? amber : paper, DT_LEFT, 600);
+        text(374, 232, 153, 40, L"GitHub Releases", 12, sub, DT_RIGHT, 400, 1);
+        settingSwitch(Action::autoUpdate, 24, L"自动更新", u.enabled, true, 316);
+        text(284, 316, 266, 38, L"自动下载并打开向导，手动安装", 14, sub, DT_RIGHT);
+        key(Action::checkUpdate, 24, 405, 159, 44, failed ? L"重试" : L"重新检查", 0, !found, !u.busy());
+        key(Action::openRelease, 194, 405, 159, 44, L"发布页");
+        key(Action::downloadUpdate, 364, 405, 187, 44, L"下载并打开", 0, found, found && !u.busy() && !p.process);
+    }
     void subpage() {
+        if (p.page == Page::updates)
+            return updatePage();
         if (p.page == Page::scenes)
             return scenePage();
         if (p.page == Page::settings) {
@@ -1004,9 +1035,10 @@ class Face {
         } else if (p.message.empty() && !p.process && !separateStream) {
             if (onSettings || main)
                 key(Action::scenes, 20, 498, 76, 32, L"场景", 0, false, true, 0, 13);
-            if (onSettings)
+            if (onSettings) {
                 key(Action::exit, 105, 498, 92, 32, L"退出程序", 0, false, !p.process, 0, 13);
-            else if (main)
+                key(Action::checkUpdate, 338, 498, 104, 32, L"检查更新", 0, false, true, 0, 13);
+            } else if (main)
                 key(Action::sound, 105, 498, 92, 32, L"系统声音", 0, false, true, 0, 13);
             if (main && p.audio.active()) {
                 const bool sk02Output = !p.input && p.selected.isSk02();
@@ -1026,7 +1058,8 @@ class Face {
                 message = p.asio.summary();
             text(20, 496, 419, 36, message, 13, p.error ? RGB(255, 150, 123) : amber);
         }
-        key(main ? Action::recovery : Action::back, 451, 498, 104, 32, main ? L"诊断与恢复" : L"返回", 0,
+        key(main ? Action::recovery : Action::back, 451, 498, 104, 32,
+            main ? L"诊断与恢复" : L"返回", 0,
             false, true, 0, 13);
         rect(0, 0, width, 1, rim);
         rect(0, height - 1, width, 1, ink);
@@ -1038,7 +1071,14 @@ PaintCache::~PaintCache() {
     clear();
 }
 
+void PaintCache::dropFrame() {
+    if (outgoing)
+        DeleteObject(outgoing);
+    outgoing = nullptr;
+}
+
 void PaintCache::clear() {
+    dropFrame();
     if (dc)
         DeleteDC(dc);
     if (strip)
@@ -1050,6 +1090,63 @@ void PaintCache::clear() {
     fonts.clear();
 }
 
+// Render the previous body offscreen, including any interrupted transition.
+// Never capture desktop pixels. The header, footer and live hit targets stay independent.
+void Panel::transition(bool back, int top) {
+    if (reducedMotion || placement.mini || !IsWindowVisible(window))
+        return;
+    auto area = scaled({0, top, width, 484}, dpi);
+    HDC screen = GetDC(window);
+    if (!screen)
+        return;
+    HDC memory = CreateCompatibleDC(screen);
+    HBITMAP next = CreateCompatibleBitmap(screen, area.right, area.bottom - area.top);
+    ReleaseDC(window, screen);
+    if (memory && next) {
+        auto old = SelectObject(memory, next);
+        SetViewportOrgEx(memory, 0, -area.top, nullptr);
+        paint(*this, memory, area);
+        SelectObject(memory, old);
+        paintCache.dropFrame();
+        paintCache.outgoing = next;
+        paintCache.body = area;
+        motion.begin(GetTickCount64(), back, top != 50);
+    } else if (next)
+        DeleteObject(next);
+    if (memory)
+        DeleteDC(memory);
+}
+
+static void overlay(Panel& p, HDC dc, const RECT& dirty) {
+    const auto& cache = p.paintCache;
+    if (!cache.outgoing || !p.motion.page || p.reducedMotion)
+        return;
+    const auto now = GetTickCount64();
+    const double t = p.motion.phase(now);
+    const BYTE opacity = BYTE(255. * (1. - p.motion.incoming(now)) + .5);
+    if (!opacity)
+        return;
+    const auto& area = cache.body;
+    const int x = -dirty.left, y = area.top - dirty.top, h = area.bottom - area.top;
+    HDC source = CreateCompatibleDC(dc);
+    if (!source)
+        return;
+    auto old = SelectObject(source, cache.outgoing);
+    // Fade through the unpainted graphite margin. Two sets of labels are
+    // never visible at once, even if the transition reverses halfway.
+    AlphaBlend(dc, x, y, area.right, h, source, 0, 0, 1, 1, {AC_SRC_OVER, 0, opacity, 0});
+    if (t < PanelMotion::handoff) {
+        const auto travel = t / PanelMotion::handoff;
+        const int shift = int(travel * 4 * p.dpi / 96 + .5);
+        const BYTE oldAlpha = BYTE((1. - travel) * 255. + .5);
+        AlphaBlend(dc, x, y + (p.motion.returning ? shift : 0), area.right, h - shift,
+                   source, 0, p.motion.returning ? 0 : shift, area.right, h - shift,
+                   {AC_SRC_OVER, 0, oldAlpha, 0});
+    }
+    SelectObject(source, old);
+    DeleteDC(source);
+}
+
 void paint(Panel& p, HDC output, const RECT& dirty) {
     if (IsRectEmpty(&dirty))
         return;
@@ -1057,13 +1154,15 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
     GetClientRect(p.window, &size);
     const auto bars = scaled(meterBars, p.dpi);
     const auto strip = scaled(meterStrip, p.dpi);
-    const bool mixer = p.page == Page::mixer;
+    // A moving body cannot use a fixed meter/dial rectangle. Re-enable the
+    // small blits on the first settled frame.
+    const bool mixer = p.page == Page::mixer && !p.motion.page;
     const bool barsOnly = mixer && EqualRect(&dirty, &bars) && !p.flip.moving() && p.showMeter();
     const bool stripOnly = mixer && EqualRect(&dirty, &strip);
     const auto dial = scaled(dialArea, p.dpi);
     const bool dialOnly = mixer && !p.placement.mini && EqualRect(&dirty, &dial);
     const auto score = scaled(scoreArea, p.dpi);
-    const bool scoreOnly = p.page == Page::recovery && p.tab == DiagnosticTab::listen &&
+    const bool scoreOnly = !p.motion.page && p.page == Page::recovery && p.tab == DiagnosticTab::listen &&
                            !p.diagnosis.time.empty() && p.test && EqualRect(&dirty, &score);
     auto& cache = p.paintCache;
     if (!cache.dc)
@@ -1087,6 +1186,7 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
                      scoreOnly ? Face::Part::score : Face::Part::full);
     SetMapMode(dc, MM_TEXT);
     SetViewportOrgEx(dc, 0, 0, nullptr);
+    overlay(p, dc, dirty);
     BitBlt(output, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top, dc, 0, 0,
            SRCCOPY);
     SelectObject(dc, old);
