@@ -12,6 +12,7 @@
 | src/audio | Windows 端点匹配、格式、音量、电平和声道试听 | Endpoint、checkOutput、playTest |
 | src/drivers | 原厂 ASIO 状态、偏好与版本 | readAsio、setAsio |
 | src/devices | 设备枚举、诊断、恢复和操作记录 | devices、diagnose、recover、recordRecovery |
+| src/scenes | 场景编解码、存储、分项检查与执行 | Scene、planScene、commitScene |
 | src/ui | 交互状态、窗口定位、输入与 GDI 绘制 | Panel、Placement、Face |
 | resources | 清单、版本、图标及嵌入式原厂安装流程 | app.rc.in |
 | packaging、scripts | 当前用户或所有用户安装、便携打包及摘要 | BravoDeck.iss、package.ps1 |
@@ -25,6 +26,16 @@ BRAVO-HD 运行状态缺少 USB 实例 ID。仅当选中输出、设备使用原
 WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后触发后台扫描。工作线程独立初始化 COM，只传回端点 ID、候选格式和设备信息。面板线程按 ID 重新绑定音频接口。扫描期间的新请求合并到下一轮，过期结果不用于切换设备。
 
 音量变化由 IAudioEndpointVolumeCallback 通知。可见时每 700 ms 读取 ASIO 状态，回调注册失败时同时读取音量。每 7 秒校对一次共享格式、音量、驱动路径与偏好。电平表在有信号时约 30 Hz 采样，安静时降至 8 Hz，仅在显示段变化时重绘。峰值保持 750 ms。ASIO 直出且缺少硬件峰值表时暂停电平采样。面板复用字体、内存 DC 与翻板位图，在 DPI 或显示环境变化时重建缓存。
+
+## 场景与快捷键
+
+每个场景独立保存在当前用户 `Software\BravoDeck` 下的 `SceneV1_1` 至 `SceneV1_3`。每个值的第一位是快捷键数字，0 表示关闭。其余内容和单场景导出格式相同。导出只包含用户输入的名称及音频参数，不写入快捷键、设备标识、程序路径、音量或恢复设置。
+
+`.bdeck` 使用 UTF-8 和 LF 换行。首行为 `BravoDeck Scene 1`，第二行为名称（最多 24 个 UTF-16 代码单元），第三行依次为共享采样率（Hz）、共享位深、ASIO 位深和缓冲（ms），以单个空格分隔，末尾保留换行。最后两项均为 0 表示未保存 ASIO 偏好。读取最多接受 512 字节，按支持的参数组合验证，再重新编码比对全文。导出时先写同目录临时文件。导入预览不修改当前槽位，确认时保留本地快捷键。
+
+应用前重新查找所选设备的输出端点并核对实例。共享输出要求会话空闲且格式完全匹配。ASIO 仅在驱动空闲时写入，将通过检查的位深和缓冲合并为一次调用。两个接口各自回读并显示结果，互不回滚。驱动报告占用或状态未知时阻止变更。参数只在点击「应用所选」时提交。
+
+托盘通过 `RegisterHotKey` 注册用户启用的组合键，收到 `WM_HOTKEY` 后定位场景预览。改键时先尝试注册新组合，成功后才释放旧组合。删除场景、停用或退出托盘时释放绑定。无需轮询键盘，也不需要在托盘中加载面板。
 
 ## Mini Deck
 
