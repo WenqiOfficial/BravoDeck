@@ -1,4 +1,5 @@
 #include "diagnostics.h"
+#include "audio/playback.h"
 #include "recovery_policy.h"
 
 namespace deck {
@@ -107,10 +108,10 @@ PCWSTR testBlocker(const OutputCheck& out, int asioState) {
         return L"播放停滞，请先恢复设备";
     if (out.progress.state == PlaybackState::busy)
         return L"请先释放独占输出";
-    if (out.sessions.playback == Activity::playing || out.sessions.recording == Activity::playing)
-        return L"请先停止播放和录音";
-    if (!out.sessions.idle() || out.sessions.playback != Activity::idle)
-        return L"无法确认设备是否空闲";
+    if (out.sessions.recording == Activity::playing)
+        return L"请先停止录音";
+    if (!canCheckPlayback(out, asioState))
+        return L"无法确认播放或录音状态";
     if (out.volume != VolumeState::audibleLevel)
         return out.volume == VolumeState::unknown ? L"无法读取音量" : L"设备已静音或音量为零";
     return nullptr;

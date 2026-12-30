@@ -97,6 +97,7 @@ struct MeterFlip {
 
 constexpr RECT meterStrip{27, 169, 386, 237};
 constexpr RECT meterBars{55, 174, 374, 207};
+constexpr RECT scoreArea{24, 151, 552, 284};
 RECT scaled(RECT area, UINT dpi);
 struct DeviceScan;
 

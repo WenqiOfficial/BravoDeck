@@ -619,37 +619,72 @@ class Face {
         key(Action::refreshCheck, 296, 418, 256, 40, L"重新检查", 0, !d.stalled, idle);
     }
 
+    void scoreDisplay() {
+        const bool playing = p.test && !p.test->stop;
+        const auto side = playing ? p.test->side : Side::stereo;
+        const unsigned elapsed = playing ? p.test->elapsedMs.load(std::memory_order_relaxed) : 0;
+        const unsigned duration = auditionMs(side);
+        const int unit = 448 / int(duration / chime::stepMs);
+        const int cursor = 80 + int(448 * elapsed / duration);
+        well(24, 151, 528, 132, glass);
+        text(41, 156, 44, 29, L"琥珀", 16, amber, DT_LEFT, 700);
+        text(89, 156, 180, 29, L"MIDI  /  电钢琴", 13, sub);
+        wchar_t time[32]{};
+        swprintf_s(time, L"%u.%u / %u.%u s", elapsed / 1000, elapsed / 100 % 10,
+                   duration / 1000, duration / 100 % 10);
+        text(363, 156, 168, 29, time, 14, paper, DT_RIGHT, 600, 1);
+        rect(42, 188, 490, 1, rim);
+        rect(79, 230, 450, 1, RGB(46, 52, 51));
+        for (int i = 0; i <= 8; ++i)
+            rect(80 + 56 * i, 196, 1, 69, i % 4 == 0 ? rim : RGB(42, 48, 47));
+        bool live[2]{};
+        for (const auto& note : chime::score) {
+            if (side != Side::stereo && note.start >= chime::soloSteps)
+                continue;
+            const int channel = int(noteChannel(note, side));
+            const int x = 80 + note.start * unit;
+            const int y = 198 + channel * 37 + (76 - note.key);
+            const bool on = playing && elapsed >= note.start * chime::stepMs &&
+                            elapsed < (note.start + note.length) * chime::stepMs;
+            live[channel] |= on;
+            const Color color = on ? paper : blend(glass, amber, note.velocity / 110.);
+            rect(x + 1, y, note.length * unit - 3, 3, color);
+            rect(x + 1, y, 2, 3, on ? orange : amber);
+        }
+        for (int i = 0; i < 2; ++i) {
+            led(46, 212 + 37 * i, amber, live[i]);
+            text(55, 198 + 37 * i, 18, 28, i ? L"R" : L"L", 17, live[i] ? amber : sub, DT_CENTER, 700, 1);
+        }
+        if (playing && !p.reducedMotion) {
+            rect(cursor, 194, 1, 74, orange);
+            rect(cursor - 2, 193, 5, 3, orange);
+        }
+    }
+
     void listenPage() {
         const auto& d = p.diagnosis;
         section(24, 118, 528, L"立体声输出", d.format);
-        well(24, 151, 528, 132, glass);
-        rect(287, 171, 1, 92, rim);
-        for (int i = 0; i < 2; ++i) {
-            const bool on = p.test && !p.test->stop && int(p.test->side) == i;
-            const int cx = 156 + 264 * i;
-            const Color light = on ? amber : sub;
-            text(cx - 32, 162, 64, 67, i ? L"R" : L"L", 45, light, DT_CENTER, 700, 1);
-            constexpr int heights[]{3, 7, 4, 11, 16, 7, 12, 5, 9, 4, 2};
-            for (int b = 0; b < 11; ++b) {
-                int h = heights[b];
-                rect(cx - 43 + 8 * b, 246 - h, 6, 2 * h, on ? amber : rim);
-            }
-        }
-        text(24, 298, 528, 28, L"先调低耳放音量，再点击要试听的声道。", 15, amber, DT_LEFT, 700);
-        text(24, 328, 528, 26, L"仅向所选设备发送 0.7 秒测试音，不改系统音量或格式。", 13, sub);
+        scoreDisplay();
+        text(24, 298, 528, 28, L"试听前请调低耳放音量", 15, amber, DT_LEFT, 700);
+        text(24, 328, 528, 26, L"先听左声道，再听右声道，最后合奏。单独试听每侧 0.8 秒。", 13, sub);
         auto blocked = (d.ready || d.stalled) ? testBlocker(d.output, p.asio.state) : L"设备尚未就绪";
         const bool canPlay = !blocked && !p.test && !p.process && !p.pending;
         const auto status = p.test ? (p.test->stop ? L"正在停止…" :
+                                       p.test->side == Side::stereo ? L"正在试听立体声" :
                                        p.test->side == Side::left ? L"正在试听左声道" : L"正在试听右声道") :
                             p.process ? L"请等待后台操作完成" : p.pending ? L"正在检查设备…" :
-                            blocked ? blocked : L"可以试听";
+                            blocked ? blocked : d.output.sessions.playback == Activity::playing ?
+                            L"试听会与正在播放的声音混合" : L"可以试听";
         led(33, 383, canPlay || p.test ? green : amber, true);
         text(49, 369, 366, 28, status, 14, paper);
         key(Action::refreshCheck, 433, 367, 119, 30, L"重新检查", 0, false,
             !p.test && !p.process && !p.pending, 0, 13);
-        key(Action::audition, 24, 418, 184, 40, L"试听左声道", 0, false, canPlay);
-        key(Action::stopTest, 220, 418, 136, 40, L"停止", 0, !!p.test, !!p.test);
-        key(Action::audition, 368, 418, 184, 40, L"试听右声道", 1, false, canPlay);
+        key(Action::audition, 24, 418, 154, 40, L"左声道", int(Side::left), false, canPlay);
+        if (p.test)
+            key(Action::stopTest, 190, 418, 196, 40, L"停止", 0, true, true);
+        else
+            key(Action::audition, 190, 418, 196, 40, L"播放立体声", int(Side::stereo), true, canPlay);
+        key(Action::audition, 398, 418, 154, 40, L"右声道", int(Side::right), false, canPlay);
     }
 
     void historyPage() {
@@ -712,17 +747,16 @@ class Face {
     Face(Panel& owner, HDC target) : p(owner), dc(target) {
         hoverAmount = std::min(1., double(GetTickCount64() - p.animStart) / 115.);
     }
-    void draw(bool onlyMeters = false, bool onlyStrip = false) {
+    enum class Part { full, meters, strip, score };
+    void draw(Part part = Part::full) {
         SetBkMode(dc, TRANSPARENT);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
-        if (onlyMeters) {
-            meters();
-            return;
-        }
-        if (onlyStrip) {
-            strip();
-            return;
+        switch (part) {
+        case Part::meters: return meters();
+        case Part::strip: return strip();
+        case Part::score: return scoreDisplay();
+        case Part::full: break;
         }
         p.controls.clear();
         rect(0, 0, width, height, face);
@@ -804,6 +838,9 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
     const bool mixer = p.page == Page::mixer;
     const bool barsOnly = mixer && EqualRect(&dirty, &bars) && !p.flip.moving() && p.showMeter();
     const bool stripOnly = mixer && EqualRect(&dirty, &strip);
+    const auto score = scaled(scoreArea, p.dpi);
+    const bool scoreOnly = p.page == Page::recovery && p.tab == DiagnosticTab::listen &&
+                           !p.diagnosis.time.empty() && p.test && EqualRect(&dirty, &score);
     auto& cache = p.paintCache;
     if (!cache.dc)
         cache.dc = CreateCompatibleDC(output);
@@ -822,7 +859,8 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
     SetWindowExtEx(dc, width, height, nullptr);
     SetViewportExtEx(dc, size.right, size.bottom, nullptr);
     SetViewportOrgEx(dc, -dirty.left, -dirty.top, nullptr);
-    Face(p, dc).draw(barsOnly, stripOnly);
+    Face(p, dc).draw(barsOnly ? Face::Part::meters : stripOnly ? Face::Part::strip :
+                     scoreOnly ? Face::Part::score : Face::Part::full);
     SetMapMode(dc, MM_TEXT);
     SetViewportOrgEx(dc, 0, 0, nullptr);
     BitBlt(output, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top, dc, 0, 0,

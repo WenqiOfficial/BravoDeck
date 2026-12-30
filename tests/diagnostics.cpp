@@ -46,6 +46,7 @@ int main() {
     // both clocks stationary even though Start and all position calls succeeded.
     out.sessions.playback = Activity::playing;
     CHECK(canCheckPlayback(out, 0) && !status().stalled);
+    CHECK(!testBlocker(out, 0) && !out.sessions.idle());
     PlaybackWindow freeze(19200), silent(19200), oneClock(19200), noHardware(19200), partial(19200);
     for (unsigned ms = 0; ms < 1000; ms += 40) {
         CHECK(freeze.sample(ms, 19200, 0, 0) == PlaybackState::unchecked);
@@ -55,6 +56,7 @@ int main() {
     }
     out.progress = {freeze.sample(1016, 19200, 0, 0), 19200, 1016};
     CHECK(out.progress.state == PlaybackState::stalled);
+    CHECK(testBlocker(out, 0));
     CHECK(checkedRecoveryResult(out) == playbackStalled && sameStalledOutput(out, out));
     auto recheck = out;
     recheck.endpointId = L"other";
@@ -91,6 +93,8 @@ int main() {
         out.progress = {state};
         CHECK(!status().stalled && status().headline != ready.headline);
         CHECK(status().advice.find(L"重置 USB") == wstring::npos);
+        if (state == PlaybackState::busy)
+            CHECK(testBlocker(out, 0));
     }
     out.progress = {};
     for (auto activity : {Activity::playing, Activity::unknown}) {
@@ -109,7 +113,8 @@ int main() {
         CHECK(testBlocker(out, state));
     for (auto activity : {Activity::playing, Activity::unknown, Activity::absent}) {
         out.sessions.playback = activity;
-        CHECK(testBlocker(out, 0) && status().advice != ready.advice);
+        CHECK((testBlocker(out, 0) == nullptr) == (activity == Activity::playing));
+        CHECK(status().advice != ready.advice);
         out.sessions.playback = Activity::idle;
         out.sessions.recording = activity;
         CHECK((testBlocker(out, 0) == nullptr) == (activity == Activity::absent));
@@ -166,23 +171,44 @@ int main() {
         CHECK(history.events[i].code == 9 - i && history.events[i].time.dwLowDateTime == 9 - i);
 
     for (int rate : rates) {
-        const unsigned frames = toneFrames(rate);
-        CHECK(frames == rate * 7u / 10);
+        const unsigned frames = toneFrames(rate, Side::left);
+        CHECK(frames == rate * 8u / 10 && frames == toneFrames(rate, Side::right));
         std::vector<float> left((frames + 3) * 2), right(left.size());
         toneSamples(left.data(), 0, frames + 3, rate, Side::left);
         for (unsigned i = 0; i < frames + 3; i += 257)
             toneSamples(right.data() + 2 * i, i, std::min(257u, frames + 3 - i), rate, Side::right);
-        float peak = 0;
-        const unsigned ramp = rate * 30 / 1000;
+        CHECK(left.front() == 0 && left[2 * (frames - 1)] == 0);
         for (unsigned i = 0; i < frames + 3; ++i) {
             CHECK(left[2 * i + 1] == 0 && right[2 * i] == 0);
             CHECK(left[2 * i] == right[2 * i + 1]);
-            const float value = std::abs(left[2 * i]);
-            const unsigned scale = i < frames ? std::min({i, frames - i - 1, ramp}) : 0;
-            CHECK(value <= float(scale) / ramp / 64);
-            peak = std::max(peak, value);
+            if (i >= frames)
+                CHECK(left[2 * i] == 0);
         }
-        CHECK(peak > .015f && peak <= 1.f / 64);
+        const auto total = toneFrames(rate, Side::stereo);
+        CHECK(total == frames * 4);
+        std::vector<float> stereo(2 * (total + 3), 1.f);
+        toneSamples(stereo.data(), 0, total + 3, rate, Side::stereo);
+        float chunk[2 * 257], peak[3][2]{};
+        for (unsigned i = 0; i < total + 3; i += 257) {
+            const auto count = std::min(257u, total + 3 - i);
+            toneSamples(chunk, i, count, rate, Side::stereo);
+            for (unsigned j = 0; j < count; ++j) {
+                const auto frame = i + j;
+                for (unsigned c = 0; c < 2; ++c) {
+                    const auto sample = chunk[2 * j + c];
+                    CHECK(sample == stereo[2 * frame + c] && std::abs(sample) <= 1.f / 64);
+                    if (frame < frames)
+                        CHECK(sample == left[2 * frame + c]);
+                    if (!frame || frame >= total - 1)
+                        CHECK(sample == 0);
+                    auto& value = peak[std::min(frame / frames, 2u)][c];
+                    value = std::max(value, std::abs(sample));
+                }
+            }
+        }
+        CHECK(peak[0][0] > .005f && peak[0][1] == 0);
+        CHECK(peak[1][0] == 0 && peak[1][1] > .005f);
+        CHECK(peak[2][0] > .005f && peak[2][1] > .005f);
     }
     Audition cancelled(Side::left);
     cancelled.stop = true;

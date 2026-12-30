@@ -37,7 +37,7 @@ struct DeviceScan {
 
 namespace {
 constexpr UINT_PTR monitorTimer = 1, meterTimer = 2, motionTimer = 3, scanTimer = 4, noticeTimer = 5,
-                   processTimer = 6, flipTimer = 7;
+                   processTimer = 6, flipTimer = 7, auditionTimer = 8;
 constexpr UINT refreshHardware = WM_APP + 12;
 constexpr UINT volumeChanged = WM_APP + 13, scanReady = WM_APP + 14;
 constexpr UINT defaultChanged = WM_APP + 16;
@@ -247,7 +247,7 @@ void Panel::finishScan() {
     asio = readAsio();
     version = std::move(result->version);
     if (page == Page::recovery && result->check) {
-        if (test && (!selected.ready() || asio.state != 0 ||
+        if (test && (!selected.ready() || testBlocker(*result->check, asio.state) ||
                      diagnosis.output.endpointId != result->check->endpointId))
             cancelTest();
         diagnosis = diagnose(selected, std::move(*result->check), asio, version);
@@ -362,6 +362,7 @@ void Panel::startTest(Side side) {
         }).detach();
         message.clear();
         focus = {{}, Action::stopTest, 0, true};
+        SetTimer(window, auditionTimer, reducedMotion ? 100 : 16, nullptr);
     } catch (const std::system_error&) {
         test.reset();
         notify(L"无法启动试听线程", true);
@@ -369,13 +370,17 @@ void Panel::startTest(Side side) {
 }
 
 void Panel::cancelTest() {
-    if (test)
+    if (test) {
         test->stop = true;
+        KillTimer(window, auditionTimer);
+        InvalidateRect(window, nullptr, FALSE);
+    }
 }
 
 void Panel::finishTest() {
     if (!test || !test->done)
         return;
+    KillTimer(window, auditionTimer);
     const auto work = std::move(test);
     if (page != Page::recovery || tab != DiagnosticTab::listen) {
         InvalidateRect(window, nullptr, FALSE);
@@ -385,13 +390,14 @@ void Panel::finishTest() {
     if (work->stop || work->result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
         notify(L"已停止试听");
     else if (work->result == AUDCLNT_E_DEVICE_IN_USE)
-        notify(L"设备状态已变化，请刷新并确认设备空闲", true);
+        notify(L"设备状态已变化，请重新检查输出与录音状态", true);
     else if (work->result == AUDCLNT_E_UNSUPPORTED_FORMAT)
         notify(L"当前混音格式不支持试听", true);
     else if (FAILED(work->result))
         notify(L"试听失败，请检查所选输出" + codeText(work->result), true);
     else
-        notify(work->side == Side::left ? L"左声道试听结束" : L"右声道试听结束");
+        notify(work->side == Side::stereo ? L"立体声试听结束" :
+               work->side == Side::left ? L"左声道试听结束" : L"右声道试听结束");
     if (FAILED(work->result) || pending || diagnosis.output.sessions.playback == Activity::playing)
         scan();
 }
@@ -536,7 +542,7 @@ void Panel::command(Control c) {
         }
         break;
     case Action::audition:
-        startTest(v == 0 ? Side::left : Side::right);
+        startTest(static_cast<Side>(v));
         break;
     case Action::stopTest:
         cancelTest();
@@ -855,6 +861,14 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case meterTimer:
             tickMeter();
+            break;
+        case auditionTimer:
+            if (test && test->done)
+                finishTest();
+            else if (test && !test->stop && page == Page::recovery && tab == DiagnosticTab::listen) {
+                const RECT area = scaled(scoreArea, dpi);
+                InvalidateRect(window, &area, FALSE);
+            }
             break;
         case flipTimer: {
             if (!flip.moving())
