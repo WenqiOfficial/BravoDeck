@@ -67,7 +67,8 @@ struct View {
     DWORD remote{};
     bool enabled{};
     bool newer() const { return valid(remote) && remote > current; }
-    bool busy() const { return state == State::checking || state == State::downloading || state == State::opened; }
+    bool working() const { return state == State::checking || state == State::downloading; }
+    bool busy() const { return working() || state == State::opened; }
 };
 DWORD query();
 DWORD download(DWORD code, bool automatic);

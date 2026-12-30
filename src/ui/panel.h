@@ -123,6 +123,10 @@ constexpr RECT meterStrip{27, 169, 386, 237};
 constexpr RECT meterBars{55, 174, 374, 207};
 constexpr RECT dialArea{409, 68, 555, 214};
 constexpr RECT scoreArea{24, 120, 552, 389};
+inline RECT updateSymbolArea(const updates::View& view) {
+    const int y = view.state == updates::State::checking ? 173 : view.busy() ? 159 : 128;
+    return {250, y, 326, y + 76};
+}
 RECT scaled(RECT area, UINT dpi);
 struct DeviceScan;
 
@@ -220,7 +224,10 @@ struct Panel {
     void retryScan();
     void finishScan();
     void change(Page target);
+    void syncUpdateIndicator();
+    void setUpdateState(updates::State state, DWORD remote);
     void transition(bool back, int top = 50);
+    void transition(bool back, RECT bounds);
     void notify(const wstring& text, bool failed = false);
     void animate();
     void stopMotion();

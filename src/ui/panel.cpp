@@ -37,7 +37,7 @@ struct DeviceScan {
 
 namespace {
 constexpr UINT_PTR monitorTimer = 1, meterTimer = 2, motionTimer = 3, scanTimer = 4, noticeTimer = 5,
-                   processTimer = 6, flipTimer = 7, auditionTimer = 8;
+                   processTimer = 6, flipTimer = 7, auditionTimer = 8, updateTimer = 9;
 constexpr UINT refreshHardware = WM_APP + 12;
 constexpr UINT volumeChanged = WM_APP + 13, scanReady = WM_APP + 14;
 constexpr UINT defaultChanged = WM_APP + 16;
@@ -330,6 +330,32 @@ void Panel::setMini(bool mini) {
     savePosition();
 }
 
+void Panel::syncUpdateIndicator() {
+    if (page == Page::updates && update.working() && !reducedMotion && !hidden)
+        SetTimer(window, updateTimer, 32, nullptr);
+    else
+        KillTimer(window, updateTimer);
+}
+
+void Panel::setUpdateState(updates::State state, DWORD remote) {
+    const bool visible = page == Page::updates && !hidden;
+    if (visible && !motion.page && update.state != state)
+        transition(update.busy(), {26, 108, 549, 356});
+    update.state = state;
+    update.remote = remote;
+    if (!visible)
+        return;
+    // A completed check can replace the check button with a download button.
+    // A pending press must never activate the replacement.
+    for (auto* id : {&pressed, &hover, &focus})
+        if (id->action == Action::checkUpdate || id->action == Action::downloadUpdate ||
+            id->action == Action::openRelease)
+            *id = {};
+    controls.clear();
+    syncUpdateIndicator();
+    animate();
+}
+
 void Panel::change(Page target) {
     if (page != target)
         transition(target == Page::mixer || (page == Page::updates && target == Page::settings));
@@ -354,6 +380,7 @@ void Panel::change(Page target) {
     }
     if (target == Page::updates)
         update.enabled = number(settings, updates::preference) != 0;
+    syncUpdateIndicator();
     if (target == Page::recovery) {
         tab = DiagnosticTab::status;
         scan();
@@ -665,13 +692,15 @@ void Panel::command(Control c) {
             break;
         message.clear();
         auto tray = FindWindowW(trayClass, nullptr);
-        update.remote = 0;
-        update.state = tray && PostMessageW(tray, updates::request, 0, 0) ?
-                       updates::State::checking : updates::State::failed;
+        const bool started = tray && PostMessageW(tray, updates::request, 0, 0);
+        setUpdateState(started ? updates::State::checking : updates::State::failed, 0);
         break;
     }
     case Action::autoUpdate:
         if (toggle(updates::preference, !update.enabled)) {
+            const auto now = GetTickCount64();
+            motion.toggleFrom = motion.switchPosition(now, update.enabled);
+            motion.toggle = now;
             update.enabled = !update.enabled;
             if (auto tray = FindWindowW(trayClass, nullptr))
                 PostMessageW(tray, updates::reschedule, 0, 0);
@@ -682,8 +711,8 @@ void Panel::command(Control c) {
         if (!update.newer() || update.busy() || process || test)
             break;
         auto tray = FindWindowW(trayClass, nullptr);
-        update.state = tray && PostMessageW(tray, updates::fetch, update.remote, 0) ?
-                       updates::State::downloading : updates::State::downloadFailed;
+        const bool started = tray && PostMessageW(tray, updates::fetch, update.remote, 0);
+        setUpdateState(started ? updates::State::downloading : updates::State::downloadFailed, update.remote);
         break;
     }
     case Action::openRelease: {
@@ -954,7 +983,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         hidden = true;
         ShowWindow(window, SW_HIDE);
         stopMotion();
-        for (auto id : {monitorTimer, meterTimer, flipTimer, scanTimer})
+        for (auto id : {monitorTimer, meterTimer, flipTimer, scanTimer, updateTimer})
             KillTimer(window, id);
         pending.reset();
         rescan = false;
@@ -965,6 +994,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_WINDOWPOSCHANGED:
         if (hidden && (reinterpret_cast<WINDOWPOS*>(lp)->flags & SWP_SHOWWINDOW)) {
             hidden = false;
+            syncUpdateIndicator();
             SetTimer(window, monitorTimer, 700, nullptr);
             scan();
         }
@@ -974,6 +1004,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             restorePosition();
         if (wp == SPI_SETCLIENTAREAANIMATION) {
             reducedMotion = motionDisabled();
+            syncUpdateIndicator();
             if (reducedMotion) {
                 stopMotion();
                 resetMeter(meterFailed);
@@ -1022,6 +1053,12 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case meterTimer:
             tickMeter();
             break;
+        case updateTimer:
+            if (page == Page::updates && update.working() && !reducedMotion && !motion.page) {
+                const RECT area = scaled(updateSymbolArea(update), dpi);
+                InvalidateRect(window, &area, FALSE);
+            }
+            break;
         case auditionTimer:
             if (test && test->done)
                 finishTest();
@@ -1047,7 +1084,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (!motionRunning)
                 break;
             const auto now = GetTickCount64();
-            const bool dialOnly = motion.dial && !motion.hover && !motion.page;
+            const bool dialOnly = motion.dial && !motion.hover && !motion.page && !motion.toggle;
             motion.expire(now);
             if (!motion.page)
                 paintCache.dropFrame();
@@ -1112,19 +1149,13 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case updates::result:
         if (update.state == updates::State::checking) {
-            update.remote = DWORD(wp);
-            update.state = updates::valid(update.remote) ? updates::State::done : updates::State::failed;
-            if (page == Page::updates)
-                InvalidateRect(window, nullptr, FALSE);
+            setUpdateState(updates::valid(DWORD(wp)) ? updates::State::done : updates::State::failed, DWORD(wp));
         }
         return 0;
     case updates::progress:
         if (updates::valid(DWORD(wp)) && wp > updates::current &&
             lp >= LPARAM(updates::State::done) && lp <= LPARAM(updates::State::downloadFailed)) {
-            update.remote = DWORD(wp);
-            update.state = updates::State(lp);
-            if (page == Page::updates)
-                InvalidateRect(window, nullptr, FALSE);
+            setUpdateState(updates::State(lp), DWORD(wp));
         }
         return 0;
     case showSetup:

@@ -23,7 +23,13 @@ int main() {
     view.remote = version(L"999.999.999");
     CHECK(view.newer());
     view.state = State::downloading;
-    CHECK(view.busy() && view.newer());
+    CHECK(view.working() && view.busy() && view.newer());
+    view.state = State::opened;
+    CHECK(!view.working() && view.busy());
+    view.state = State::downloadFailed;
+    CHECK(!view.working() && !view.busy() && view.newer());
+    view = {State::checking};
+    CHECK(view.working() && view.busy() && !view.newer());
     CHECK(allowedAsset(L"https://release-assets.githubusercontent.com/path?token=abc"));
     CHECK(!allowedAsset(L"http://release-assets.githubusercontent.com/path"));
     CHECK(!allowedAsset(L"https://release-assets.githubusercontent.com.other.test/path"));

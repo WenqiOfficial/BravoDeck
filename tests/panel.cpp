@@ -37,6 +37,17 @@ int main() {
     motion.begin(2000, true, false);
     motion.expire(2128);
     CHECK(!motion.active() && motion.offset(2128) == 0);
+    CHECK(motion.switchPosition(2200, true) == 1.);
+    motion.toggle = 2200;
+    CHECK(motion.active() && motion.switchPosition(2200, true) == 0.);
+    const double partial = motion.switchPosition(2228, true);
+    CHECK(partial > 0. && partial < 1.);
+    motion.toggleFrom = partial;
+    motion.toggle = 2228;
+    CHECK(motion.switchPosition(2228, false) == partial);
+    CHECK(motion.switchPosition(2260, false) < partial);
+    motion.expire(2228 + PanelMotion::innerMs);
+    CHECK(!motion.active() && motion.switchPosition(2400, false) == 0.);
 
     const RECT left{-1920, -240, 0, 800}, primary{0, 36, 1920, 1080};
     for (UINT dpi : {96, 120, 144, 192}) {
