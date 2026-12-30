@@ -83,7 +83,7 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!lp && wp == playbackStalled)
             trayIcon(hwnd, NIM_MODIFY, L"播放仍停滞，请打开「诊断与恢复」检查设备。");
         else
-            trayIcon(hwnd, NIM_MODIFY, lp ? (wp ? L"设备恢复失败，记录未保存。" : L"输出端点已就绪，记录未保存。")
+            trayIcon(hwnd, NIM_MODIFY, lp ? (wp ? L"设备恢复失败，记录未保存。" : L"输出设备已就绪，记录未保存。")
                                          : wp ? L"后台操作未完成，请打开面板检查设备。" : L"后台操作已完成。");
         return 0;
     case iconEvent:
@@ -124,11 +124,11 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             CloseHandle(checkJob);
             checkJob = nullptr;
             if (code == playbackStalled)
-                trayIcon(hwnd, NIM_MODIFY, L"SK02 播放停滞。请暂停播放并调低耳放，在「诊断与恢复」中重置 USB 端口。");
+                trayIcon(hwnd, NIM_MODIFY, L"SK02 播放停滞。请暂停播放并调低耳放音量，在「诊断与恢复」中重置 USB 端口。");
             else if (code == ERROR_SUCCESS_REBOOT_REQUIRED)
-                trayIcon(hwnd, NIM_MODIFY, L"音频接口未即时重启（3010）。请检查「诊断与恢复」。");
+                trayIcon(hwnd, NIM_MODIFY, L"请重启 Windows 完成设备恢复（3010）。");
             else if (code == historyWriteFailed)
-                trayIcon(hwnd, NIM_MODIFY, L"输出端点已就绪，但未能保存恢复记录。");
+                trayIcon(hwnd, NIM_MODIFY, L"输出设备已就绪，但未能保存恢复记录。");
             else if (code == recoveryAndHistoryFailed)
                 trayIcon(hwnd, NIM_MODIFY, L"设备恢复失败，未能保存恢复记录。");
             else if (code)

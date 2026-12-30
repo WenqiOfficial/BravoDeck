@@ -39,7 +39,8 @@ int main() {
     const auto ready = status();
     CHECK(ready.ready && !testBlocker(out, 0));
     CHECK(ready.format == L"192000 Hz / 32 bit" && ready.route == L"本设备 / 其他设备");
-    CHECK(ready.signal == L"未静音 / 未见峰值" && ready.report.size() == 10);
+    CHECK(ready.signal == L"未静音 / 峰值为零" && ready.report.size() == 10);
+    CHECK(ready.advice.empty());
     CHECK(ready.text().find(L"Fosi Audio SK02") != wstring::npos);
     CHECK(ready.text().find(L"PRIVATE") == wstring::npos);
     // Reproduce the SK02 after resume: sessions active, full 100 ms buffer,
@@ -114,7 +115,7 @@ int main() {
     for (auto activity : {Activity::playing, Activity::unknown, Activity::absent}) {
         out.sessions.playback = activity;
         CHECK((testBlocker(out, 0) == nullptr) == (activity == Activity::playing));
-        CHECK(status().advice != ready.advice);
+        CHECK(status().advice.empty() == (activity == Activity::playing));
         out.sessions.playback = Activity::idle;
         out.sessions.recording = activity;
         CHECK((testBlocker(out, 0) == nullptr) == (activity == Activity::absent));
@@ -154,7 +155,7 @@ int main() {
     device.name = L"PRIVATE-user";
     device.version = L"C:\\PRIVATE-path\\driver.sys";
     const auto report = diagnose(device, out, asio, L"1.2\r\nPRIVATE-injected");
-    CHECK(report.signal.find(L"不判读") != wstring::npos);
+    CHECK(report.signal.find(L"不适用") != wstring::npos);
     CHECK(report.text().find(L"PRIVATE") == wstring::npos);
     CHECK(report.text().find(L"未知 / 未知") != wstring::npos);
     CHECK(report.text().find(L"96000 Hz") != wstring::npos);

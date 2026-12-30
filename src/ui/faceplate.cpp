@@ -11,6 +11,7 @@ constexpr Color face = RGB(43, 46, 50), ink = RGB(14, 16, 18), rim = RGB(71, 75,
 constexpr Color paper = RGB(238, 236, 228), sub = RGB(174, 180, 184), dim = RGB(116, 123, 127);
 constexpr Color glass = RGB(17, 21, 21);
 constexpr Color unlit = RGB(45, 40, 33);
+constexpr int digitMasks[]{63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
 constexpr double rad = 3.14159265358979 / 180.0;
 constexpr int dialSide = 144;
 
@@ -113,9 +114,9 @@ wstring khz(int rate) {
 
 wstring recoveryResult(DWORD code) {
     switch (code) {
-    case ERROR_SUCCESS: return L"端点已就绪";
+    case ERROR_SUCCESS: return L"输出设备已就绪";
     case playbackStalled: return L"播放仍停滞";
-    case ERROR_NOT_READY: return L"等待就绪超时";
+    case ERROR_NOT_READY: return L"设备连接超时";
     case ERROR_NOT_FOUND: return L"未找到设备或端口";
     case ERROR_ACCESS_DENIED: return L"权限不足";
     case ERROR_CANCELLED: return L"已取消";
@@ -269,21 +270,20 @@ class Face {
         }
     }
     void readout(int rate, int bits) {
-        constexpr int masks[]{63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
         constexpr int dash = 64;
         constexpr int y = 111;
         // Fixed sockets, including the unlit segments of leading digits.
         auto integer = [&](int x, int places, int value) {
             const bool missing = value <= 0;
             for (int i = places - 1; i >= 0; --i) {
-                const int mask = missing ? dash : value ? masks[value % 10] : 0;
+                const int mask = missing ? dash : value ? digitMasks[value % 10] : 0;
                 digit(x + i * 30, y, mask);
                 value /= 10;
             }
         };
         integer(40, 3, rate / 1000);
         rect(129, y + 40, 4, 4, rate > 0 ? amber : unlit);
-        digit(137, y, rate > 0 ? masks[rate / 100 % 10] : dash);
+        digit(137, y, rate > 0 ? digitMasks[rate / 100 % 10] : dash);
         rect(239, y + 1, 1, 42, RGB(55, 58, 53));
         integer(276, 2, bits <= 99 ? bits : 0);
 
@@ -570,18 +570,18 @@ class Face {
         }
         const auto& d = p.diagnosis;
         const bool idle = !p.pending && !p.process && !p.test;
+        if (p.tab == DiagnosticTab::listen) {
+            listenPage();
+            return;
+        }
         if (d.time.empty()) {
             well(24, 120, 528, 278, glass);
             text(40, 230, 496, 44, p.pending ? L"正在检查设备…" : L"暂时无法读取设备状态", 16, sub, DT_CENTER);
             key(Action::refreshCheck, 24, 418, 528, 40, L"重新检查", 0, false, idle);
             return;
         }
-        if (p.tab == DiagnosticTab::listen) {
-            listenPage();
-            return;
-        }
         if (p.tab == DiagnosticTab::report) {
-            section(24, 115, 528, L"复制预览", L"仅复制下方字段  ·  " + d.time);
+            section(24, 115, 528, L"报告预览", p.pending ? L"检查中…" : L"检查时间  " + d.time);
             well(24, 146, 528, 254, glass);
             int y = 152;
             for (const auto& row : d.report) {
@@ -593,25 +593,30 @@ class Face {
             key(Action::copyReport, 296, 418, 256, 40, L"复制诊断报告", 0, true, idle);
             return;
         }
-        well(24, 120, 528, 236, glass);
+        const int rowHeight = d.advice.empty() ? 34 : 29;
+        well(24, 120, 528, 62 + 6 * rowHeight, glass);
         const bool uncertain = d.output.progress.state == PlaybackState::unknown ||
                                d.output.progress.state == PlaybackState::busy;
         led(47, 146, d.ready && !d.volumeBlocked && !uncertain ? green : amber, true);
         text(64, 124, 338, 44, d.headline, 17, paper, DT_LEFT, 700);
-        text(400, 126, 132, 40, p.pending ? L"检查中…" : L"快照   " + d.time, 13, sub, DT_RIGHT);
+        text(390, 126, 142, 40, p.pending ? L"检查中…" : L"检查时间  " + d.time, 13, sub, DT_RIGHT);
         rect(44, 171, 488, 1, rim);
-        auto line = [&](int y, PCWSTR label, const wstring& value, bool warning = false) {
-            text(44, y, 157, 29, label, 13, sub);
-            text(201, y, 331, 29, value, 14, warning ? amber : paper, DT_RIGHT);
+        int y = 176;
+        auto line = [&](PCWSTR label, const wstring& value, bool warning = false) {
+            text(44, y, 157, rowHeight, label, 13, sub);
+            text(201, y, 331, rowHeight, value, 14, warning ? amber : paper, DT_RIGHT);
+            y += rowHeight;
         };
-        line(176, L"Windows 共享格式", d.format);
-        line(205, L"默认多媒体 / 通信", d.route);
-        line(234, L"播放 / 录音会话", d.sessions);
-        line(263, L"系统音量 / 数字峰值", d.signal, d.volumeBlocked);
-        line(292, L"共享播放进度", d.progress, d.stalled || uncertain);
-        line(321, L"ASIO 驱动（全局）", d.asio);
-        rect(25, 377, 3, 18, amber);
-        text(40, 365, 511, 42, d.advice, 14, paper);
+        line(L"Windows 共享格式", d.format);
+        line(L"默认输出 / 通信输出", d.route);
+        line(L"播放 / 录音会话", d.sessions);
+        line(L"系统音量 / 电平", d.signal, d.volumeBlocked);
+        line(L"共享播放进度", d.progress, d.stalled || uncertain);
+        line(L"ASIO 驱动（全局）", d.asio);
+        if (!d.advice.empty()) {
+            rect(25, 377, 3, 18, amber);
+            text(40, 365, 511, 42, d.advice, 14, paper);
+        }
         if (d.stalled)
             key(Action::recovery, 24, 418, 256, 40, L"前往设备恢复", 0, true, idle);
         else
@@ -619,79 +624,102 @@ class Face {
         key(Action::refreshCheck, 296, 418, 256, 40, L"重新检查", 0, !d.stalled, idle);
     }
 
+    // A preview of the built-in score, independent of the system peak meter.
+    // Keep only the peaks of each column. No audio device or full-length PCM buffer.
+    static auto waveform(Side side) {
+        std::array<std::array<BYTE, 112>, 2> bars{};
+        // At this rate every column spans exactly 256 frames (64 for a solo).
+        constexpr unsigned rate = 8960;
+        const auto frames = toneFrames(rate, side) / 112;
+        float samples[2 * toneFrames(rate, Side::stereo) / 112];
+        for (unsigned x = 0; x < 112; ++x) {
+            toneSamples(samples, frames * x, frames, rate, side);
+            for (unsigned i = 0; i < 2 * frames; ++i) {
+                auto& h = bars[i % 2][x];
+                h = std::max(h, BYTE(std::min(26.f, std::abs(samples[i]) * 1800.f + .5f)));
+            }
+        }
+        return bars;
+    }
+
+    PCWSTR listenBlocker() const {
+        if (p.test)
+            return nullptr;
+        if (p.process)
+            return L"设备正忙";
+        // Keep the last display intact during a rescan. Transport stays locked.
+        if (p.pending && p.diagnosis.time.empty())
+            return L"正在检查输出…";
+        const auto& d = p.diagnosis;
+        return d.ready || d.stalled ? testBlocker(d.output, p.asio.state) : L"设备尚未就绪";
+    }
+
     void scoreDisplay() {
-        const bool playing = p.test && !p.test->stop;
-        const auto side = playing ? p.test->side : Side::stereo;
-        const unsigned elapsed = playing ? p.test->elapsedMs.load(std::memory_order_relaxed) : 0;
+        const auto side = p.test ? p.test->side : Side::stereo;
         const unsigned duration = auditionMs(side);
-        const int unit = 448 / int(duration / chime::stepMs);
+        const unsigned elapsed = p.test ? std::min(duration, p.test->elapsedMs.load(std::memory_order_relaxed)) : 0;
+        const unsigned remaining = (duration - elapsed + 99) / 100;
+        const auto blocked = listenBlocker();
+        well(24, 120, 528, 268, glass);
+        text(46, 141, 60, 50, L"琥珀", 22, paper, DT_LEFT, 700);
+        rect(106, 157, 1, 18, rim);
+        text(122, 141, 180, 50, L"电钢琴", 14, sub);
+        digit(444, 144, digitMasks[remaining / 10]);
+        rect(473, 184, 4, 4, amber);
+        digit(481, 144, digitMasks[remaining % 10]);
+        text(513, 168, 20, 28, L"s", 20, sub, DT_LEFT, 600, 1);
+        rect(46, 210, 484, 1, rim);
+        if (blocked) {
+            text(45, 212, 486, 174, blocked, 17, p.pending ? sub : amber, DT_CENTER, 600);
+            return;
+        }
+
+        static const auto stereo = waveform(Side::stereo);
+        static const auto solo = waveform(Side::left);
         const int cursor = 80 + int(448 * elapsed / duration);
-        well(24, 151, 528, 132, glass);
-        text(41, 156, 44, 29, L"琥珀", 16, amber, DT_LEFT, 700);
-        text(89, 156, 180, 29, L"MIDI  /  电钢琴", 13, sub);
-        wchar_t time[32]{};
-        swprintf_s(time, L"%u.%u / %u.%u s", elapsed / 1000, elapsed / 100 % 10,
-                   duration / 1000, duration / 100 % 10);
-        text(363, 156, 168, 29, time, 14, paper, DT_RIGHT, 600, 1);
-        rect(42, 188, 490, 1, rim);
-        rect(79, 230, 450, 1, RGB(46, 52, 51));
-        for (int i = 0; i <= 8; ++i)
-            rect(80 + 56 * i, 196, 1, 69, i % 4 == 0 ? rim : RGB(42, 48, 47));
-        bool live[2]{};
-        for (const auto& note : chime::score) {
-            if (side != Side::stereo && note.start >= chime::soloSteps)
-                continue;
-            const int channel = int(noteChannel(note, side));
-            const int x = 80 + note.start * unit;
-            const int y = 198 + channel * 37 + (76 - note.key);
-            const bool on = playing && elapsed >= note.start * chime::stepMs &&
-                            elapsed < (note.start + note.length) * chime::stepMs;
-            live[channel] |= on;
-            const Color color = on ? paper : blend(glass, amber, note.velocity / 110.);
-            rect(x + 1, y, note.length * unit - 3, 3, color);
-            rect(x + 1, y, 2, 3, on ? orange : amber);
+        for (int i = 0; i <= 32; ++i) {
+            const int h = i % 8 == 0 ? 7 : i % 4 == 0 ? 4 : 2;
+            rect(80 + i * 14, 298 - h / 2, 1, h, i % 8 == 0 ? sub : rim);
         }
-        for (int i = 0; i < 2; ++i) {
-            led(46, 212 + 37 * i, amber, live[i]);
-            text(55, 198 + 37 * i, 18, 28, i ? L"R" : L"L", 17, live[i] ? amber : sub, DT_CENTER, 700, 1);
+        for (int c = 0; c < 2; ++c) {
+            const int y = 260 + 76 * c;
+            const bool selected = side == Side::stereo || int(side) == c;
+            const auto& bars = side == Side::stereo ? stereo[c] : solo[0];
+            const bool live = selected && p.test && bars[std::min(111u, elapsed * 112 / duration)] > 0;
+            text(36, y - 20, 32, 40, c ? L"R" : L"L", 20, live ? amber : selected ? paper : dim,
+                 DT_CENTER, 700, 1);
+            for (int i = 0; i < 112; ++i) {
+                const int x = 80 + 4 * i;
+                const int h = selected ? bars[i] : 0;
+                const bool passed = p.test && !p.reducedMotion && x < cursor;
+                const Color bar = !h ? RGB(54, 61, 59) : passed ? RGB(100, 71, 44) :
+                                  live ? amber : RGB(203, 139, 74);
+                rect(x, y - h, 3, 2 * h + 1, bar);
+            }
         }
-        if (playing && !p.reducedMotion) {
-            rect(cursor, 194, 1, 74, orange);
-            rect(cursor - 2, 193, 5, 3, orange);
+        if (p.test && !p.reducedMotion) {
+            rect(cursor, 229, 1, 138, paper);
+            rect(cursor - 2, 228, 5, 3, paper);
+            rect(cursor - 2, 365, 5, 3, paper);
         }
     }
 
     void listenPage() {
-        const auto& d = p.diagnosis;
-        section(24, 118, 528, L"立体声输出", d.format);
         scoreDisplay();
-        text(24, 298, 528, 28, L"试听前请调低耳放音量", 15, amber, DT_LEFT, 700);
-        text(24, 328, 528, 26, L"先听左声道，再听右声道，最后合奏。单独试听每侧 0.8 秒。", 13, sub);
-        auto blocked = (d.ready || d.stalled) ? testBlocker(d.output, p.asio.state) : L"设备尚未就绪";
-        const bool canPlay = !blocked && !p.test && !p.process && !p.pending;
-        const auto status = p.test ? (p.test->stop ? L"正在停止…" :
-                                       p.test->side == Side::stereo ? L"正在试听立体声" :
-                                       p.test->side == Side::left ? L"正在试听左声道" : L"正在试听右声道") :
-                            p.process ? L"请等待后台操作完成" : p.pending ? L"正在检查设备…" :
-                            blocked ? blocked : d.output.sessions.playback == Activity::playing ?
-                            L"试听会与正在播放的声音混合" : L"可以试听";
-        led(33, 383, canPlay || p.test ? green : amber, true);
-        text(49, 369, 366, 28, status, 14, paper);
-        key(Action::refreshCheck, 433, 367, 119, 30, L"重新检查", 0, false,
-            !p.test && !p.process && !p.pending, 0, 13);
-        key(Action::audition, 24, 418, 154, 40, L"左声道", int(Side::left), false, canPlay);
+        const bool ready = !p.pending && !listenBlocker() && !p.test;
+        key(Action::audition, 24, 418, 154, 40, L"左声道", int(Side::left), false, ready);
         if (p.test)
-            key(Action::stopTest, 190, 418, 196, 40, L"停止", 0, true, true);
+            key(Action::stopTest, 190, 418, 196, 40, L"■  停止", 0, true);
         else
-            key(Action::audition, 190, 418, 196, 40, L"播放立体声", int(Side::stereo), true, canPlay);
-        key(Action::audition, 398, 418, 154, 40, L"右声道", int(Side::right), false, canPlay);
+            key(Action::audition, 190, 418, 196, 40, L"▶  立体声", int(Side::stereo), ready, ready);
+        key(Action::audition, 398, 418, 154, 40, L"右声道", int(Side::right), false, ready);
     }
 
     void historyPage() {
         const bool idle = !p.test && !p.process && !p.pending;
         const auto& records = p.history.events;
         const bool empty = !records.front().time.dwHighDateTime;
-        section(24, 120, 360, L"最近恢复记录", L"当前账户  /  所有设备");
+        section(24, 120, 360, L"恢复记录", L"所有设备  ·  最近 5 条");
         key(Action::clearHistory, 454, 115, 98, 29, L"清空记录", 0, false,
             idle && (!empty || !p.historyReadable) && p.confirmation == Action::none, 0, 12);
         well(24, 155, 528, 162, glass);
@@ -720,20 +748,20 @@ class Face {
         if (p.confirmation == Action::none) {
             const bool missing = p.selected.id.empty();
             const bool stalled = p.diagnosis.stalled && p.selected.isSk02();
-            text(24, 332, 528, 30, missing ? L"未选择可恢复的设备。" :
-                 stalled ? L"SK02 播放停滞，建议重置 USB 端口。" : L"恢复前请停止播放和录音。",
+            text(24, 332, 528, 30, missing ? L"未选择设备" :
+                 stalled ? L"播放停滞，建议重置 USB 端口" : L"恢复前请停止播放和录音",
                  15, stalled ? amber : paper, DT_LEFT, 700);
-            text(24, 365, 528, 26, missing ? L"请检查 USB 连接，再从顶部选择设备。" :
-                 stalled ? L"请先暂停播放和录音并调低耳放，避免重连时突然出声。" :
-                 L"接口重启只针对音频功能。重置 USB 会让整台设备重新连接。", 13, sub);
+            text(24, 365, 528, 26, missing ? L"请连接声卡并在顶部选择设备。" :
+                 stalled ? L"请先停止播放和录音，调低耳放音量。" :
+                 L"重置 USB 会断开并重新连接此设备的所有接口。", 14, sub);
             key(Action::restart, 24, 418, 256, 40, L"重启音频接口", 0, false, enabled);
             key(Action::cycle, 296, 418, 256, 40, L"重置 USB 端口", 0, stalled, enabled);
         } else {
             const auto question = clear ? L"清空当前账户的所有恢复记录？" :
                                   cycle ? L"确认重置 USB 端口？" : L"确认重启所选音频接口？";
-            const auto impact = clear ? L"清空后无法撤销。设备和音频偏好不受影响。" :
-                                cycle ? L"请先调低耳放。同一 USB 设备的全部接口会断开并重新连接。" :
-                                        L"此设备的播放与录音都会中断，需要管理员权限。";
+            const auto impact = clear ? L"此操作无法撤销。" :
+                                cycle ? L"请先调低耳放音量。此设备的所有接口将暂时断开。" :
+                                        L"播放和录音将中断。此操作需要管理员权限。";
             text(24, 332, 528, 30, question, 15, amber, DT_LEFT, 700);
             text(24, 365, 528, 26, impact, 13, paper);
             // A double-click on the original action must not confirm it.
@@ -775,8 +803,21 @@ class Face {
         rect(0, 486, width, 56, RGB(34, 37, 40));
         bool main = p.page == Page::mixer;
         bool onSettings = p.page == Page::settings;
+        const bool listening = p.page == Page::recovery && p.tab == DiagnosticTab::listen;
         const bool separateStream = main && p.asio.running() && !p.asioOutput();
-        if (p.message.empty() && !p.process && !separateStream) {
+        if (listening && !p.process) {
+            if (p.test) {
+                text(24, 496, 418, 36, p.test->stop ? L"正在停止…" : L"按 Esc 停止", 13, sub);
+            } else {
+                const bool blocked = listenBlocker() != nullptr;
+                if (p.error && !p.message.empty())
+                    text(24, 496, 301, 36, p.message, 14, RGB(255, 150, 123));
+                else if (!blocked)
+                    text(24, 496, 301, 36, L"试听前请调低耳放音量", 14, amber);
+                key(Action::refreshCheck, 337, 498, 104, 32, p.pending ? L"检查中…" : L"重新检查",
+                    0, blocked && !p.pending, !p.pending, 0, 13);
+            }
+        } else if (p.message.empty() && !p.process && !separateStream) {
             if (onSettings)
                 key(Action::exit, 20, 499, 101, 29, L"退出程序", 0, false, !p.process, 0, 13);
             else if (main)
@@ -792,11 +833,6 @@ class Face {
                 }
             } else if (main) {
                 text(133, 498, 306, 32, L"未检测到活动设备", 13, sub, DT_CENTER);
-            } else if (p.page == Page::recovery) {
-                constexpr PCWSTR hints[]{L"状态为检查时的快照，无法确认耳机实际出声。",
-                                        L"按 Esc 可停止试听。", L"只保留最近五条记录。",
-                                        L"不含路径、设备实例号或程序名，不会自动发送。"};
-                text(24, 496, 418, 36, hints[int(p.tab)], 13, sub);
             }
         } else {
             auto message = p.message;
