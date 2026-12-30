@@ -29,6 +29,12 @@
 - ASIO 直出绕过 Windows 软件峰值表。面板通过 `IAudioMeterInformation::QueryHardwareSupport` 判断端点是否支持硬件电平。SK02 直出期间显示实际缓冲信息，其他具备硬件峰值表的型号仍需真机验证。[Windows 峰值表接口](https://learn.microsoft.com/windows/win32/api/endpointvolume/nn-endpointvolume-iaudiometerinformation)
 - 自动检测依据即插即用状态和活动端点。端点正常但模拟输出无声时，请使用手动恢复。USB 端口重置会同时重新枚举同一复合设备的其他接口。
 
+## 0.4.0 Mini Deck 验证范围
+
+- SK02 只读核对。完整面板导出和三次托盘查询均读到 Windows 共享输出 192000 Hz / 32 bit。测试没有调整音量、格式和 ASIO 偏好。
+- 在独立桌面核对双击数码屏、图钉置顶、展开取消置顶和重开后恢复右下角位置。通过原生托盘菜单依次选中「Mini Deck」和「完整面板」，确认同一窗口实际切换到对应尺寸。[资源对照](maintenance.md#资源占用)记录短时采样和切换压力检查。
+- [完整面板](BravoDeck.png)为本机只读导出，[Mini Deck](MiniDeck.png)使用模拟 ASIO 数据。100%、125%、150%、200% 下检查了离屏绘制、按钮命中和翻板局部重绘。多屏负坐标及不同工作区用离线用例覆盖。未实测多屏热插拔、真实 ASIO 直出、听音和安装升级。
+
 ## 0.3.1 播放停滞排查
 
 - SK02 唤醒后出现播放时间卡住或播放器报错。设备节点和 USB 复合设备未报告错误，USB 输出管道已打开。Windows 默认输出为所选 SK02，192 kHz、32 bit、立体声，未静音，ASIO 待机。两条活动会话与输出未测到峰值。单凭这些读数无法区分正常静音与播放停滞。
