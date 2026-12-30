@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "tray.h"
 #include "ui/panel.h"
 #include "devices/history.h"
 #include <objbase.h>
@@ -8,9 +9,11 @@ namespace {
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr UINT iconEvent = WM_APP + 10;
 constexpr UINT_PTR resumeTimer = 1, jobTimer = 2;
-constexpr int cmdOpen = 1, cmdExit = 2;
-HANDLE checkJob{};
+constexpr UINT cacheSnapshot = WM_APP + 11;
+constexpr int cmdOpen = 1, cmdExit = 2, cmdMini = 3;
+HANDLE checkJob{}, menuJob{};
 UINT taskbarCreated{};
+wstring cachedTip;
 
 wstring runCommand() {
     return L"\"" + executable() + L"\" --tray";
@@ -34,7 +37,7 @@ bool trayIcon(HWND hwnd, DWORD op, const wchar_t* status = nullptr) {
     icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     icon.uCallbackMessage = iconEvent;
     icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-    wcscpy_s(icon.szTip, L"BravoDeck");
+    wcsncpy_s(icon.szTip, cachedTip.empty() ? L"BravoDeck" : cachedTip.c_str(), _TRUNCATE);
     if (status) {
         icon.uFlags |= NIF_INFO;
         wcscpy_s(icon.szInfoTitle, L"BravoDeck");
@@ -43,25 +46,106 @@ bool trayIcon(HWND hwnd, DWORD op, const wchar_t* status = nullptr) {
     return Shell_NotifyIconW(op, &icon) != FALSE;
 }
 
-void show(bool setup) {
+HANDLE startChild(PCWSTR args) {
+    auto file = executable();
+    auto command = L"\"" + file + L"\" " + args;
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(file.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+        return nullptr;
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+
+void show(UINT request) {
     auto panel = FindWindowW(panelClass, nullptr);
     if (panel) {
         ShowWindow(panel, SW_RESTORE);
         SetForegroundWindow(panel);
-        if (setup)
-            PostMessageW(panel, showSetup, 0, 0);
+        if (request != showPanel)
+            PostMessageW(panel, request, 0, 0);
     } else {
-        // Keep shell extensions and Core Audio out of the idle tray process.
-        auto file = executable();
-        auto command = L"\"" + file + (setup ? L"\" --setup-panel" : L"\" --panel");
-        STARTUPINFOW si{sizeof(si)};
-        PROCESS_INFORMATION pi{};
-        if (CreateProcessW(file.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si,
-                           &pi)) {
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-        }
+        auto args = request == showSetup ? L"--setup-panel" : request == showMini ? L"--mini-panel" :
+                    request == showFull ? L"--full-panel" : L"--panel";
+        if (auto process = startChild(args))
+            CloseHandle(process);
     }
+}
+
+void cacheMenu(HWND hwnd, Format format) {
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    wchar_t stamp[40]{};
+    swprintf_s(stamp, L"BravoDeck   ·   缓存 %02u:%02u\n", time.wHour, time.wMinute);
+    cachedTip = stamp + sharedLabel(format) + L"\n" + presetLabel(readAsio());
+    trayIcon(hwnd, NIM_MODIFY);
+}
+
+DWORD WINAPI queryFormat(void*) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+        return 0;
+    auto device = selectDevice(devices(), preferred());
+    auto fmt = device.ready() ? sharedOutputFormat(device.id) : Format{};
+    CoUninitialize();
+    return packFormat(fmt);
+}
+
+// Menu activation loads shell and input-method components. Keep them and Core
+// Audio out of the resident process, even after the first context-menu click.
+int runMenu() {
+    auto tray = FindWindowW(trayClass, nullptr);
+    if (!tray)
+        return 1;
+    POINT point{};
+    GetCursorPos(&point);
+    auto worker = CreateThread(nullptr, 0, queryFormat, nullptr, 0, nullptr);
+    HWND owner = CreateWindowW(L"STATIC", L"BravoDeck Menu", WS_POPUP, point.x, point.y, 1, 1,
+                               nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    DWORD code{};
+    if (worker) {
+        if (WaitForSingleObject(worker, 600) == WAIT_OBJECT_0)
+            GetExitCodeThread(worker, &code);
+        CloseHandle(worker);
+    }
+    if (!owner || !IsWindow(tray))
+        return 1;
+    PostMessageW(tray, cacheSnapshot, code, GetCurrentProcessId());
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return 1;
+    const auto output = sharedLabel(unpackFormat(code));
+    const auto preset = presetLabel(readAsio());
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, output.c_str());
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, preset.c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, cmdOpen, L"完整面板");
+    AppendMenuW(menu, MF_STRING, cmdMini, L"Mini Deck");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, cmdExit, L"退出");
+    SetForegroundWindow(owner);
+    const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, owner, nullptr);
+    DestroyMenu(menu);
+    DestroyWindow(owner);
+    if (choice && IsWindow(tray)) {
+        DWORD pid{};
+        GetWindowThreadProcessId(tray, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(tray, choice == cmdOpen ? showFull : choice == cmdMini ? showMini : closeDeck, 0, 0);
+    }
+    return 0;
+}
+
+void startMenu(HWND hwnd) {
+    if (menuJob) {
+        if (WaitForSingleObject(menuJob, 0) == WAIT_TIMEOUT)
+            return;
+        CloseHandle(menuJob);
+    }
+    menuJob = startChild(L"--tray-menu");
+    if (menuJob)
+        AllowSetForegroundWindow(GetProcessId(menuJob));
+    else
+        trayIcon(hwnd, NIM_MODIFY, L"无法打开托盘菜单。");
 }
 
 void schedule(HWND hwnd) {
@@ -77,7 +161,13 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case showPanel:
     case showSetup:
-        show(msg == showSetup);
+    case showMini:
+    case showFull:
+        show(msg);
+        return 0;
+    case cacheSnapshot:
+        if (menuJob && GetProcessId(menuJob) == DWORD(lp))
+            cacheMenu(hwnd, unpackFormat(DWORD(wp)));
         return 0;
     case jobFinished:
         if (!lp && wp == playbackStalled)
@@ -88,21 +178,9 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case iconEvent:
         if (lp == WM_LBUTTONUP)
-            show(false);
-        if (lp == WM_RBUTTONUP) {
-            POINT p{};
-            GetCursorPos(&p);
-            HMENU menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, cmdOpen, L"打开 BravoDeck");
-            AppendMenuW(menu, MF_STRING, cmdExit, L"退出");
-            SetForegroundWindow(hwnd);
-            auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, nullptr);
-            DestroyMenu(menu);
-            if (choice == cmdOpen)
-                show(false);
-            if (choice == cmdExit)
-                PostMessageW(hwnd, closeDeck, 0, 0);
-        }
+            show(showPanel);
+        else if (lp == WM_RBUTTONUP)
+            startMenu(hwnd);
         return 0;
     case WM_POWERBROADCAST:
         // RESUMESUSPEND can follow the same wake much later, when the user returns.
@@ -142,6 +220,8 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        if (menuJob)
+            CloseHandle(menuJob);
         if (checkJob)
             CloseHandle(checkJob);
         trayIcon(hwnd, NIM_DELETE);
@@ -152,6 +232,7 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int runTray(HINSTANCE instance, const wstring& mode) {
+    const UINT request = mode == L"--setup" ? showSetup : mode == L"--mini" ? showMini : showPanel;
     auto lock = CreateMutexW(nullptr, TRUE, L"Local\\BravoDeck.Tray");
     if (!lock)
         return 1;
@@ -162,7 +243,7 @@ int runTray(HINSTANCE instance, const wstring& mode) {
                     DWORD pid{};
                     GetWindowThreadProcessId(window, &pid);
                     AllowSetForegroundWindow(pid);
-                    PostMessageW(window, mode == L"--setup" ? showSetup : showPanel, 0, 0);
+                    PostMessageW(window, request, 0, 0);
                     break;
                 }
                 Sleep(50);
@@ -185,7 +266,7 @@ int runTray(HINSTANCE instance, const wstring& mode) {
     if (mode == L"--tray")
         schedule(hwnd);
     else
-        show(mode == L"--setup");
+        show(request);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0)
         DispatchMessageW(&msg);
@@ -239,8 +320,12 @@ int entry(HINSTANCE instance, int argc, LPWSTR* argv) {
         mode = readAsio().installed ? L"" : L"--setup";
     if (mode == L"--export-panel" && argc == 3)
         return exportPanel(argv[2]);
+    if (mode == L"--tray-menu")
+        return runMenu();
+    if (mode == L"--mini-panel" || mode == L"--full-panel")
+        return runPanel(mode == L"--mini-panel" ? showMini : showFull);
     if (mode == L"--panel" || mode == L"--setup-panel")
-        return runPanel(mode == L"--setup-panel");
+        return runPanel(mode == L"--setup-panel" ? showSetup : showPanel);
     if (mode == L"--check")
         return checkAfterResume();
     if (argc == 3 && (mode == L"--restart" || mode == L"--cycle" || mode == L"--auto-restart")) {
@@ -263,7 +348,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!argv)
         return 1;
     const bool tray = argc < 2 || !wcscmp(argv[1], L"--tray") || !wcscmp(argv[1], L"--setup") ||
-                      !wcscmp(argv[1], L"--first-run");
+                      !wcscmp(argv[1], L"--first-run") || !wcscmp(argv[1], L"--mini") ||
+                      !wcscmp(argv[1], L"--tray-menu");
     auto hr = tray ? E_FAIL : CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int code = deck::entry(instance, argc, argv);
     LocalFree(argv);

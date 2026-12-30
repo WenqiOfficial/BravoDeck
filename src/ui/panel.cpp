@@ -272,7 +272,7 @@ void Panel::finishScan() {
 
 void Panel::animate() {
     animStart = GetTickCount64();
-    if (!reducedMotion)
+    if (!reducedMotion && !placement.mini)
         SetTimer(window, motionTimer, 16, nullptr);
     else
         knob = audio.gain;
@@ -286,6 +286,32 @@ void Panel::notify(const wstring& text, bool failed) {
     if (!process)
         SetTimer(window, noticeTimer, failed ? 6500 : 3000, nullptr);
     InvalidateRect(window, nullptr, FALSE);
+}
+
+void Panel::setMini(bool mini) {
+    if (mini == bool(placement.mini))
+        return;
+    if (mini && (process || test)) {
+        if (!process)
+            notify(L"请先停止试听");
+        return;
+    }
+    if (page != Page::mixer)
+        change(Page::mixer);
+    placement.mini = mini;
+    if (GetCapture() == window)
+        ReleaseCapture();
+    controls.clear();
+    pressed = hover = focus = {};
+    message.clear();
+    pageStart = 0;
+    if (mini) {
+        KillTimer(window, motionTimer);
+        knob = audio.gain;
+        dialBitmap = {};
+    }
+    restorePosition();
+    savePosition();
 }
 
 void Panel::change(Page target) {
@@ -434,6 +460,20 @@ void Panel::command(Control c) {
     auto a = c.action;
     int v = c.value;
     switch (a) {
+    case Action::compact:
+        setMini(!placement.mini);
+        return;
+    case Action::pin:
+        if (placement.mini) {
+            const bool pin = !placement.pinned;
+            if (SetWindowPos(window, pin ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
+                placement.pinned = pin;
+                savePosition();
+            } else
+                notify(L"无法更改置顶状态", true);
+        }
+        break;
     case Action::close:
     case Action::minimize:
         SendMessageW(window, WM_CLOSE, 0, 0);
@@ -493,9 +533,14 @@ void Panel::command(Control c) {
     case Action::buffer:
     case Action::preset: {
         int bits = a == Action::asioBit ? v : 0;
-        if (a == Action::preset)
-            bits = v == 5 ? 24 : 32;
-        switch (setAsio(bits, a == Action::asioBit ? 0 : v)) {
+        int delay = a == Action::buffer ? v : 0;
+        if (a == Action::preset) {
+            if (v < 0 || v >= int(std::size(presets)))
+                return;
+            bits = presets[v].bits;
+            delay = presets[v].delay;
+        }
+        switch (setAsio(bits, delay)) {
         case AsioResult::busy:
             notify(L"请先关闭使用 ASIO 的应用", true);
             break;
@@ -675,15 +720,19 @@ void Panel::refresh(bool force) {
     const auto now = GetTickCount64();
     const bool reconcile = force || now - lastRefresh >= 7000;
     auto next = readAsio(reconcile ? nullptr : &asio);
+    const auto old = audio.format;
     bool changed = false;
     if (reconcile) {
         lastRefresh = now;
-        auto old = audio.format;
         changed = audio.refresh();
         if (old != audio.format)
             scan();
     } else if (!audio.watching())
         changed = audio.refreshVolume();
+    if (placement.mini) {
+        knob = audio.gain;
+        changed = old != audio.format;
+    }
     if (next != asio || changed) {
         const bool streamChanged = asio.running() != next.running() || asio.stream != next.stream;
         asio = std::move(next);
@@ -824,6 +873,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SETTINGCHANGE:
+        if (wp == SPI_SETWORKAREA && !movingWindow)
+            restorePosition();
         if (wp == SPI_SETCLIENTAREAANIMATION) {
             reducedMotion = motionDisabled();
             if (reducedMotion) {
@@ -835,14 +886,29 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_DISPLAYCHANGE:
-        paintCache.clear();
-        InvalidateRect(window, nullptr, FALSE);
+        if (!movingWindow)
+            restorePosition();
         break;
+    case WM_ENTERSIZEMOVE:
+        movingWindow = true;
+        return 0;
+    case WM_MOVING: {
+        auto& r = *reinterpret_cast<RECT*>(lp);
+        if (placement.mini && !(GetKeyState(VK_SHIFT) & 0x8000))
+            snapToWorkArea(r, workArea(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST)).rcWork, dpi);
+        return TRUE;
+    }
+    case WM_EXITSIZEMOVE:
+        finishMove();
+        return 0;
     case WM_DPICHANGED: {
         paintCache.clear();
-        dpi = HIWORD(wp);
         auto r = reinterpret_cast<RECT*>(lp);
-        SetWindowPos(window, nullptr, r->left, r->top, pixels(width, dpi), pixels(height, dpi),
+        const auto work = workArea(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)).rcWork;
+        dpi = placement.fitDpi(work, HIWORD(wp));
+        const auto bounds = placement.bounds(work, dpi);
+        SetWindowPos(window, nullptr, movingWindow ? r->left : bounds.left, movingWindow ? r->top : bounds.top,
+                     bounds.right - bounds.left, bounds.bottom - bounds.top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         InvalidateRect(window, nullptr, FALSE);
         return 0;
@@ -931,13 +997,22 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             finishScan();
         return 0;
     case volumeChanged:
-        if (!hidden && audio.refreshVolume())
-            animate();
+        if (!hidden && audio.refreshVolume()) {
+            if (placement.mini)
+                knob = audio.gain;
+            else
+                animate();
+        }
         if (!hidden && page == Page::recovery)
             SetTimer(window, scanTimer, 400, nullptr);
         return 0;
     case showSetup:
+        setMini(false);
         change(Page::settings);
+        return 0;
+    case showMini:
+    case showFull:
+        setMini(msg == showMini);
         return 0;
     case WM_MOUSEMOVE: {
         auto id = hit(x, y);
@@ -966,12 +1041,18 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         hover = {};
         animate();
         return 0;
+    case WM_LBUTTONDBLCLK:
+        if (page == Page::mixer && x >= 19 && x < 394 && y >= 67 && y < 246) {
+            setMini(!placement.mini);
+            return 0;
+        }
+        [[fallthrough]];
     case WM_LBUTTONDOWN:
         focus = {};
         pressed = hit(x, y);
         if (!pressed) {
             if (y < 48)
-                SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+                SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, GetMessagePos());
             return 0;
         }
         SetCapture(window);
@@ -1008,6 +1089,11 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_KEYDOWN:
+        if (wp == 'M' && (GetKeyState(VK_CONTROL) & 0x8000) && page == Page::mixer) {
+            if (!(lp & (1LL << 30)))
+                setMini(!placement.mini);
+            return 0;
+        }
         if (wp == VK_ESCAPE) {
             if (lp & (1LL << 30))
                 return 0;
@@ -1057,7 +1143,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(window, msg, wp, lp);
 }
 
-int runPanel(bool setup) {
+int runPanel(UINT request) {
     HANDLE lock = CreateMutexW(nullptr, TRUE, L"Local\\BravoDeck.Panel");
     if (!lock || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (lock)
@@ -1066,18 +1152,17 @@ int runPanel(bool setup) {
     }
     auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = dispatch;
     wc.hInstance = instance;
     wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     wc.lpszClassName = panelClass;
     RegisterClassW(&wc);
     Panel panel;
-    RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    auto dpi = GetDpiForSystem();
-    int w = pixels(width, dpi), h = pixels(height, dpi);
+    panel.loadPosition(request);
+    const auto work = targetWorkArea(panel.placement.display);
     HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, panelClass, L"BravoDeck", WS_POPUP | WS_SYSMENU,
-                                (work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2, w, h,
+                                work.left, work.top, 1, 1,
                                 nullptr, nullptr, instance, &panel);
     if (!hwnd)
         return 1;
@@ -1088,7 +1173,10 @@ int runPanel(bool setup) {
     if (SUCCEEDED(
             CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))))
         enumerator->RegisterEndpointNotificationCallback(watcher.Get());
-    if (setup)
+    panel.restorePosition();
+    if (request == showMini || request == showFull)
+        panel.savePosition();
+    if (request == showSetup)
         panel.change(Page::settings);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);

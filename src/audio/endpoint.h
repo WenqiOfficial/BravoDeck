@@ -16,6 +16,7 @@ struct Format {
     int rate{}, bits{}, channels{};
     bool operator==(const Format&) const = default;
 };
+Format sharedOutputFormat(const wstring& device);
 
 enum class Activity { absent, idle, playing, unknown };
 struct Sessions {

@@ -6,7 +6,7 @@
 
 [下载安装版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64-Setup.exe) · [下载便携版](https://github.com/WenqiOfficial/BravoDeck/releases/latest/download/BravoDeck-Windows-x64.zip) · [版本与校验值](https://github.com/WenqiOfficial/BravoDeck/releases/latest)
 
-![Fosi Audio SK02 正在通过 ASIO 播放 96.0 kHz、32 bit PCM，缓冲为 960 帧、10.0 ms。下方 Windows 共享设置为 352.8 kHz](docs/BravoDeck.png)
+![SK02 完整面板，Windows 共享输出 192.0 kHz、32 bit，ASIO 待机](docs/BravoDeck.png)
 
 ## 开始使用
 
@@ -26,6 +26,12 @@
 | 反馈故障 | 「诊断与恢复」→「诊断报告」，核对内容后手动复制 |
 | 登录与唤醒检查 | 设置页，默认关闭。0.2.2 起检测到活动音频会话会跳过自动恢复。实际重启需要管理员权限 |
 
+### Mini Deck
+
+双击数码屏或按 **Ctrl+M**，把主面板收成一块可置顶的仪表。拖动顶栏可以贴边，按住 Shift 可暂时关闭吸附。右键点击托盘图标可查看共享输出格式和 ASIO 预设，或直接选择视图。
+
+![Mini Deck 模拟 ASIO 播放，96.0 kHz、32 bit、960 帧](docs/MiniDeck.png)
+
 ### 播放停滞排查
 
 播放器卡住时，声卡有可能仍被 Windows 识别。下图按 SK02 实测数值重绘。0.3.1 起通过短时静音流检查共享播放进度。若 SK02 确认停滞，先停止播放和录音、调低耳放，再手动重置 USB 端口。已发布版本见 [GitHub Releases](https://github.com/WenqiOfficial/BravoDeck/releases/latest)。
@@ -38,7 +44,7 @@
 
 从 0.2.0 起，面板可以在 SK02 通过 ASIO 播放时显示实时格式和缓冲信息。已在 SK02 上核对共享格式、ASIO 播放读数，以及重启和 USB 重置后的输出端点。USB 重置请求 Windows 重新枚举设备，物理供电行为取决于硬件。更多信息见[兼容性记录](docs/hardware.md)。
 
-程序使用原生 Win32 和 GDI。收起窗口后面板进程退出，有安装或恢复任务时等任务完成后退出。托盘进程按事件唤醒。开发机单次测量中，单独启动托盘时私有提交约 1.63 MiB，工作集约 10.93 MiB。内存随系统环境变化。驱动和播放软件仍负责实际音频传输。
+程序使用原生 Win32 和 GDI。关闭窗口后面板进程退出，有安装或恢复任务时等任务完成后退出。托盘按事件唤醒。开发机单次测量中，仅托盘的私有提交约 1.44 MiB，打开 Mini Deck 后合计约 7.04 MiB，完整面板与托盘合计约 7.28 MiB。[工作集与测量条件](docs/maintenance.md#资源占用)
 
 ## 编译
 

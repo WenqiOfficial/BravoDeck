@@ -227,30 +227,42 @@ class Face {
             text(x + 90, y, w - 90, 23, value, 12, sub, DT_RIGHT);
     }
     void header() {
-        gradient(0, 0, width, 49, RGB(53, 57, 61), RGB(37, 40, 44));
-        rect(0, 48, width, 1, ink);
-        rect(0, 49, width, 1, rim);
+        const int w = p.placement.w();
+        gradient(0, 0, w, 49, RGB(53, 57, 61), RGB(37, 40, 44));
+        rect(0, 48, w, 1, ink);
+        rect(0, 49, w, 1, rim);
         int bars[]{10, 18, 25, 14};
         for (int i = 0; i < 4; ++i)
             rect(20 + i * 6, 24 - bars[i] / 2, 4, bars[i], orange);
+        auto icon = [&](Action a, int x, PCWSTR glyph, bool active = false) {
+            auto id = control(a, x, 5, 40, 38);
+            const bool warm = p.hover == id || p.focus == id || active;
+            text(x, 4 + int(p.pressed == id), 40, 40, glyph, 16, warm ? orange : sub, DT_CENTER, 400, 3);
+        };
+        if (p.placement.mini) {
+            text(54, 0, 220, 48, p.selected.id.empty() ? L"BravoDeck" : p.selected.name,
+                 16, paper, DT_LEFT, 600);
+            icon(Action::pin, 281, p.placement.pinned ? L"\uE77A" : L"\uE718", p.placement.pinned != 0);
+            icon(Action::compact, 323, L"\uE740");
+            icon(Action::close, 365, L"\uE8BB");
+            return;
+        }
         text(51, 0, 157, 48, L"BravoDeck", 23, paper, DT_LEFT, 700, 2);
-        auto picker = control(Action::select, 188, 8, 237, 32);
-        well(188, 9, 237, 30, glass);
+        const int end = p.page == Page::mixer ? 391 : 425;
+        auto picker = control(Action::select, 188, 8, end - 188, 32);
+        well(188, 9, end - 188, 30, glass);
         const bool stalled = p.page == Page::recovery && p.diagnosis.stalled;
         led(203, 24, stalled ? amber : green,
             p.page == Page::recovery ? (p.diagnosis.ready || stalled) : p.audio.active());
-        text(216, 9, 175, 30, p.selected.id.empty() ? L"选择设备" : p.selected.name, 14,
+        text(216, 9, end - 250, 30, p.selected.id.empty() ? L"选择设备" : p.selected.name, 14,
              p.hover == picker || p.focus == picker ? amber : paper);
-        stroke(402, 22, 407, 27, sub);
-        stroke(407, 27, 413, 21, sub);
-        constexpr Action actions[]{Action::options, Action::minimize, Action::close};
-        constexpr PCWSTR icons[]{L"\uE713", L"\uE921", L"\uE8BB"};
-        for (int i = 0; i < 3; ++i) {
-            int x = 443 + 42 * i;
-            auto id = control(actions[i], x, 5, 40, 38);
-            bool warm = id == p.hover || id == p.focus || (i == 0 && p.page == Page::settings);
-            text(x, 4, 40, 40, icons[i], 16, warm ? orange : sub, DT_CENTER, 400, 3);
-        }
+        stroke(end - 23, 22, end - 18, 27, sub);
+        stroke(end - 18, 27, end - 12, 21, sub);
+        if (p.page == Page::mixer)
+            icon(Action::compact, 401, L"\uE73F");
+        icon(Action::options, 443, L"\uE713", p.page == Page::settings);
+        icon(Action::minimize, 485, L"\uE921");
+        icon(Action::close, 527, L"\uE8BB");
     }
 
     void digit(int x, int y, int mask) {
@@ -499,11 +511,10 @@ class Face {
             p.automatic ? L"登录或唤醒后自动恢复     开" : L"登录或唤醒后自动恢复     关", 0, p.automatic,
             !p.selected.id.empty() || p.automatic);
         section(24, 171, 526, L"ASIO 预设", L"位深  /  缓冲");
-        constexpr PCWSTR labels[]{L"低延迟   24 · 5 ms", L"日常   32 · 10 ms", L"稳定   32 · 30 ms"};
-        for (int i = 0; i < 3; ++i) {
-            int bits = i == 0 ? 24 : 32;
-            int delay = i == 0 ? 5 : i == 1 ? 10 : 30;
-            key(Action::preset, 24 + i * 179, 205, 169, 38, labels[i], delay,
+        for (int i = 0; i < int(std::size(presets)); ++i) {
+            const auto [name, bits, delay] = presets[i];
+            const auto label = wstring(name) + L"   " + std::to_wstring(bits) + L" · " + std::to_wstring(delay) + L" ms";
+            key(Action::preset, 24 + i * 179, 205, 169, 38, label, i,
                 p.asio.bits == bits && p.asio.delay == delay, p.asio.allows(bits), 0, 13);
         }
         section(24, 267, 526, L"驱动与诊断", L"BravoDeck  " APP_VERSION);
@@ -779,8 +790,16 @@ class Face {
         case Part::full: break;
         }
         p.controls.clear();
-        rect(0, 0, width, height, face);
+        rect(0, 0, p.placement.w(), p.placement.h(), face);
         header();
+        if (p.placement.mini) {
+            display();
+            rect(0, 0, miniWidth, 1, rim);
+            rect(0, miniHeight - 1, miniWidth, 1, ink);
+            if (!p.message.empty())
+                text(19, 246, 375, 18, p.message, 12, p.error ? RGB(255, 150, 123) : amber, DT_CENTER);
+            return;
+        }
         if (!p.reducedMotion) {
             double t = std::min(1., double(GetTickCount64() - p.pageStart) / 160.);
             yOffset = int(9 * (1 - t) * (1 - t) * (1 - t));
@@ -884,7 +903,7 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
         return;
     auto old = SelectObject(dc, bitmap);
     SetMapMode(dc, MM_ANISOTROPIC);
-    SetWindowExtEx(dc, width, height, nullptr);
+    SetWindowExtEx(dc, p.placement.w(), p.placement.h(), nullptr);
     SetViewportExtEx(dc, size.right, size.bottom, nullptr);
     SetViewportOrgEx(dc, -dirty.left, -dirty.top, nullptr);
     Face(p, dc).draw(barsOnly ? Face::Part::meters : stripOnly ? Face::Part::strip :
