@@ -7,6 +7,7 @@ endif()
 configure_file(resources/app.rc.in resources/app.rc @ONLY)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_library(deck_core STATIC
+    src/scenes/scene.cpp
     src/audio/endpoint.cpp
     src/audio/playback.cpp
     src/audio/audition.cpp
@@ -24,6 +25,7 @@ target_link_libraries(deck_core PUBLIC ole32 uuid shell32 advapi32 cfgmgr32 vers
 add_executable(BravoDeck WIN32
     src/app/main.cpp
     src/ui/panel.cpp
+    src/ui/scene_page.cpp
     src/ui/placement.cpp
     src/ui/faceplate.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/resources/app.rc")
@@ -46,3 +48,6 @@ add_test(NAME diagnostics COMMAND diagnostics_tests)
 add_executable(panel_tests EXCLUDE_FROM_ALL tests/panel.cpp)
 target_link_libraries(panel_tests PRIVATE deck_core)
 add_test(NAME panel COMMAND panel_tests)
+add_executable(scene_tests EXCLUDE_FROM_ALL tests/scenes.cpp)
+target_link_libraries(scene_tests PRIVATE deck_core)
+add_test(NAME scenes COMMAND scene_tests)

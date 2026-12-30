@@ -36,6 +36,6 @@ struct Asio {
 Asio readAsio(const Asio* cached = nullptr);
 enum class AsioResult { saved, busy, failed, conflict };
 // Zero leaves that preference untouched, including non-standard vendor defaults.
-AsioResult setAsio(int depth, int delay);
+AsioResult setAsio(int depth, int delay, bool requireIdle = false);
 wstring asioVersion();
 } // namespace deck

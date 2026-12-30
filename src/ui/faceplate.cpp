@@ -599,7 +599,96 @@ class Face {
         led(430, y + 22, issue ? amber : green, item.statusKnown);
         text(445, y, 80, 44, state, 13, issue ? amber : sub, DT_RIGHT);
     }
+    void scenePage() {
+        const auto& s = p.scenes;
+        const auto& item = s.current();
+        const auto& scene = s.shown();
+        const bool empty = item.scene.name.empty();
+        const bool browsing = s.mode == SceneMode::browse;
+        const bool output = !p.input && p.selected.ready() && p.audio.active();
+        const bool available = output && !p.pending;
+        for (int i = 0; i < slotCount; ++i) {
+            const auto& name = s.slots[i].scene.name;
+            const auto label = L"0" + std::to_wstring(i + 1) + L"   " + (name.empty() ? L"未保存" : name);
+            key(Action::slot, 24 + i * 179, 66, 169, 36, label, i, s.index == i, browsing);
+        }
+
+        well(24, 119, 527, 185, glass);
+        const bool preview = s.editing() || s.mode == SceneMode::importing;
+        text(39, 124, 118, 29, preview ? L"保存预览" : L"应用项目", 13, sub, DT_CENTER);
+        text(165, 124, 126, 29, L"当前", 13, sub, DT_CENTER);
+        text(304, 124, 134, 29, L"场景", 13, sub, DT_CENTER);
+        text(447, 124, 94, 29, s.reported && browsing ? L"结果" : L"单位", 13, sub, DT_CENTER);
+        rect(38, 154, 499, 1, RGB(52, 58, 58));
+
+        auto outputText = [](int rate, int depth) -> wstring {
+            if (!rate || !depth) return L"—";
+            return khz(rate) + L" / " + std::to_wstring(depth);
+        };
+        auto numeric = [](int n) -> wstring { return n > 0 ? std::to_wstring(n) : L"—"; };
+        const bool asioKnown = p.asio.installed && p.asio.state >= 0;
+        const wstring now[]{output ? outputText(p.audio.format.rate, p.audio.format.bits) : L"—",
+                            numeric(asioKnown ? p.asio.bits : 0), numeric(asioKnown ? p.asio.delay : 0)};
+        const wstring target[]{outputText(scene.rate, scene.depth), numeric(scene.asioDepth), numeric(scene.delay)};
+        constexpr PCWSTR names[]{L"共享输出", L"ASIO 位深", L"ASIO 缓冲"};
+        constexpr PCWSTR units[]{L"kHz / bit", L"bit", L"ms"};
+        for (int i = 0; i < 3; ++i) {
+            const int y = 163 + 46 * i;
+            const bool exists = !scene.name.empty() && (!i || scene.asioDepth);
+            const bool selected = exists && (preview || s.selected[i]);
+            if (browsing)
+                key(Action::sceneItem, 38, y, 118, 36, names[i], i, selected, exists, 0, 13);
+            else
+                text(38, y, 118, 36, names[i], 13, sub, DT_CENTER);
+            text(165, y, 126, 36, now[i], 17, paper, DT_CENTER, 600, 1);
+            text(286, y, 26, 36, L"→", 15, selected ? orange : dim, DT_CENTER);
+            text(309, y, 126, 36, target[i], 17, selected ? amber : dim, DT_CENTER, 600, 1);
+            if (!s.reported || !browsing)
+                text(447, y, 94, 36, units[i], 13, sub, DT_CENTER, 400, 1);
+            else {
+                const auto step = s.results[i];
+                const Color color = step == Step::saved || step == Step::unchanged ? green :
+                                    step == Step::skip ? dim : amber;
+                text(447, y, 94, 36, stepText(step), 13, color, DT_CENTER);
+            }
+        }
+        if (browsing) {
+            key(Action::captureScene, 24, 326, 127, 34, L"保存当前", 0, empty && available, available);
+            key(Action::renameScene, 161, 326, 90, 34, L"改名", 0, false, !empty);
+            key(Action::deleteScene, 261, 326, 90, 34, L"删除", 0, false, !empty);
+            key(Action::importScene, 361, 326, 90, 34, L"导入");
+            key(Action::exportScene, 461, 326, 90, 34, L"导出", 0, false, !empty);
+            const auto shortcut = item.key ? L"Ctrl + Alt + " + std::to_wstring(item.key) : L"关闭";
+            const bool any = s.selected[0] || s.selected[1] || s.selected[2];
+            key(Action::shortcut, 24, 405, 256, 44, (s.keyConflict ? L"冲突    " : L"快捷键    ") + shortcut,
+                0, s.keyConflict, !empty);
+            key(Action::applyScene, 295, 405, 256, 44, L"应用所选", 0, !empty && any, !empty && any && available);
+            return;
+        }
+        if (s.mode == SceneMode::shortcut) {
+            text(24, 310, 527, 30, L"Ctrl + Alt", 14, paper, DT_CENTER, 600, 1);
+            for (int i = 1; i <= 9; ++i)
+                key(Action::bindShortcut, 24 + (i - 1) * 59, 343, 55, 35, std::to_wstring(i), i,
+                    i == item.key, true, 1, 16);
+            key(Action::bindShortcut, 24, 405, 256, 44, L"停用快捷键", 0, false, item.key != 0);
+        } else {
+            if (s.editing()) {
+                text(24, 326, 84, 40, L"场景名称", 14, paper);
+                well(116, 325, 435, 41, glass);
+            } else {
+                const bool removing = s.mode == SceneMode::remove;
+                text(24, 326, 527, 40, (removing ? L"删除场景    " : L"导入场景    ") + scene.name,
+                     16, removing ? amber : paper, DT_CENTER, 600);
+            }
+            const auto label = s.mode == SceneMode::remove ? L"确认删除" :
+                               empty || s.mode == SceneMode::rename ? L"保存" : L"确认覆盖";
+            key(Action::acceptScene, 24, 405, 256, 44, label, 0, true);
+        }
+        key(Action::cancelScene, 295, 405, 256, 44, L"取消");
+    }
     void subpage() {
+        if (p.page == Page::scenes)
+            return scenePage();
         if (p.page == Page::settings) {
             settingsPage();
             return;
@@ -888,7 +977,19 @@ class Face {
         bool onSettings = p.page == Page::settings;
         const bool listening = p.page == Page::recovery && p.tab == DiagnosticTab::listen;
         const bool separateStream = main && p.asio.running() && !p.asioOutput();
-        if (listening && !p.process) {
+        if (p.page == Page::scenes && p.message.empty()) {
+            const auto& s = p.scenes;
+            const auto hint = s.mode == SceneMode::importing ? L"保存后可手动应用" :
+                              s.mode == SceneMode::shortcut ? L"快捷键打开场景预览" :
+                              s.mode == SceneMode::remove ? L"同时解除对应快捷键" :
+                              s.editing() ? L"最多 24 个字符" :
+                              p.input ? L"请先在主面板选择输出" :
+                              !p.audio.active() ? L"未连接输出设备" :
+                              p.pending ? L"正在检查设备…" :
+                              s.current().scene.name.empty() ? L"保存当前设置或导入场景" :
+                              s.reported ? L"上次应用结果" : L"更改共享格式可能中断播放";
+            text(24, 496, 414, 36, hint, 13, sub);
+        } else if (listening && !p.process) {
             if (p.test) {
                 text(24, 496, 418, 36, p.test->stop ? L"正在停止…" : L"按 Esc 停止", 13, sub);
             } else {
@@ -901,21 +1002,23 @@ class Face {
                     0, blocked && !p.pending, !p.pending, 0, 13);
             }
         } else if (p.message.empty() && !p.process && !separateStream) {
+            if (onSettings || main)
+                key(Action::scenes, 20, 498, 76, 32, L"场景", 0, false, true, 0, 13);
             if (onSettings)
-                key(Action::exit, 20, 499, 101, 29, L"退出程序", 0, false, !p.process, 0, 13);
+                key(Action::exit, 105, 498, 92, 32, L"退出程序", 0, false, !p.process, 0, 13);
             else if (main)
-                key(Action::sound, 20, 499, 101, 29, L"系统声音", 0, false, true, 0, 13);
+                key(Action::sound, 105, 498, 92, 32, L"系统声音", 0, false, true, 0, 13);
             if (main && p.audio.active()) {
                 const bool sk02Output = !p.input && p.selected.isSk02();
-                const auto info = L"USB / " + std::to_wstring(p.audio.format.channels) + L" CH · " +
-                                  (p.selected.bravoDriver ? L"BRAVO-HD" : L"Windows Audio");
-                text(125, 498, sk02Output ? 189 : 322, 32, info, 13, sub, DT_CENTER, 600, 1);
+                const auto info = std::to_wstring(p.audio.format.channels) + L"ch  " +
+                                  (p.selected.bravoDriver ? L"BRAVO-HD" : L"Windows");
+                text(199, 498, sk02Output ? 117 : 246, 32, info, 12, sub, DT_CENTER, 600, 1);
                 if (sk02Output) {
                     rect(318, 507, 1, 14, rim);
                     text(321, 498, 126, 32, L"机身音量同步不可用", 12, sub, DT_CENTER);
                 }
             } else if (main && !p.switchingDevice()) {
-                text(133, 498, 306, 32, L"未检测到活动设备", 13, sub, DT_CENTER);
+                text(202, 498, 242, 32, L"未检测到活动设备", 13, sub, DT_CENTER);
             }
         } else {
             auto message = p.message;

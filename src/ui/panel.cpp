@@ -220,6 +220,7 @@ void Panel::finishScan() {
     if (switched) {
         cancelTest();
         confirmation = Action::none;
+        scenes.reported = false;
     }
     selected = std::move(next);
     if (!device.empty()) {
@@ -329,6 +330,10 @@ void Panel::setMini(bool mini) {
 }
 
 void Panel::change(Page target) {
+    if (page == Page::scenes) {
+        scenes.closeEdit();
+        scenes = {};
+    }
     cancelTest();
     verifyProgress = target == Page::recovery;
     confirmation = Action::none;
@@ -481,6 +486,15 @@ void Panel::command(Control c) {
         return;
     auto a = c.action;
     int v = c.value;
+    if (a == Action::scenes) {
+        openScenes(0);
+        return;
+    }
+    if (a >= Action::slot && a <= Action::cancelScene) {
+        if (page == Page::scenes)
+            sceneAction(a, v);
+        return;
+    }
     switch (a) {
     case Action::compact:
         setMini(!placement.mini);
@@ -853,6 +867,11 @@ Control Panel::hit(int x, int y) const {
 }
 
 LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    if (sceneRequest(msg)) {
+        if (IsWindowEnabled(window))
+            openScenes(msg - showScene);
+        return 0;
+    }
     int x = logical(GET_X_LPARAM(lp), dpi), y = logical(GET_Y_LPARAM(lp), dpi);
     switch (msg) {
     case WM_CREATE: {
@@ -872,6 +891,18 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
         return TRUE;
+    case WM_SIZE:
+        scenes.layoutEdit(dpi);
+        break;
+    case WM_CTLCOLOREDIT:
+        if (scenes.edit && HWND(lp) == scenes.edit) {
+            auto dc = HDC(wp);
+            SetTextColor(dc, RGB(238, 236, 228));
+            SetBkColor(dc, RGB(17, 21, 21));
+            SetDCBrushColor(dc, RGB(17, 21, 21));
+            return LRESULT(GetStockObject(DC_BRUSH));
+        }
+        break;
     case WM_CLOSE:
         cancelTest();
         if (!process) {
@@ -1071,6 +1102,9 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         animate();
         return 0;
     case WM_LBUTTONDBLCLK:
+        // A second press can land on the next step's confirmation or command.
+        if (page == Page::scenes)
+            return 0;
         if (page == Page::mixer && x >= 19 && x < 394 && y >= 67 && y < 246) {
             setMini(!placement.mini);
             return 0;
@@ -1128,6 +1162,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             if (test)
                 cancelTest();
+            else if (page == Page::scenes && scenes.mode != SceneMode::browse)
+                sceneAction(Action::cancelScene);
             else if (confirmation != Action::none)
                 command({{}, Action::cancelConfirm, 0, true});
             else if (page == Page::mixer)
@@ -1162,6 +1198,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_DESTROY:
+        scenes.closeEdit();
         cancelTest();
         audio.bind({});
         if (process)
@@ -1188,9 +1225,9 @@ int runPanel(UINT request) {
     wc.lpszClassName = panelClass;
     RegisterClassW(&wc);
     Panel panel;
-    panel.loadPosition(request);
+    panel.loadPosition(sceneRequest(request) ? showFull : request);
     const auto work = targetWorkArea(panel.placement.display);
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, panelClass, L"BravoDeck", WS_POPUP | WS_SYSMENU,
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, panelClass, L"BravoDeck", WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN,
                                 work.left, work.top, 1, 1,
                                 nullptr, nullptr, instance, &panel);
     if (!hwnd)
@@ -1207,10 +1244,22 @@ int runPanel(UINT request) {
         panel.savePosition();
     if (request == showSetup)
         panel.change(Page::settings);
+    if (sceneRequest(request))
+        panel.openScenes(request - showScene);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (panel.scenes.edit && msg.hwnd == panel.scenes.edit && msg.message == WM_KEYDOWN &&
+            (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE || msg.wParam == VK_TAB)) {
+            if (msg.wParam == VK_TAB) {
+                SetFocus(hwnd);
+                panel.focus = {{}, Action::acceptScene, 0, true};
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (!(msg.lParam & (1LL << 30)))
+                panel.sceneAction(msg.wParam == VK_RETURN ? Action::acceptScene : Action::cancelScene);
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
