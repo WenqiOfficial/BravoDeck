@@ -11,7 +11,6 @@ constexpr Color face = RGB(43, 46, 50), ink = RGB(14, 16, 18), rim = RGB(71, 75,
 constexpr Color paper = RGB(238, 236, 228), sub = RGB(174, 180, 184), dim = RGB(116, 123, 127);
 constexpr Color glass = RGB(17, 21, 21);
 constexpr Color unlit = RGB(45, 40, 33);
-constexpr int digitMasks[]{63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
 constexpr double rad = 3.14159265358979 / 180.0;
 constexpr int dialSide = 144;
 
@@ -270,6 +269,7 @@ class Face {
         }
     }
     void readout(int rate, int bits) {
+        constexpr int digitMasks[]{63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
         constexpr int dash = 64;
         constexpr int y = 111;
         // Fixed sockets, including the unlit segments of leading digits.
@@ -636,7 +636,7 @@ class Face {
             toneSamples(samples, frames * x, frames, rate, side);
             for (unsigned i = 0; i < 2 * frames; ++i) {
                 auto& h = bars[i % 2][x];
-                h = std::max(h, BYTE(std::min(26.f, std::abs(samples[i]) * 1800.f + .5f)));
+                h = std::max(h, BYTE(std::min(44.f, std::abs(samples[i]) * 3000.f + .5f)));
             }
         }
         return bars;
@@ -658,19 +658,11 @@ class Face {
         const auto side = p.test ? p.test->side : Side::stereo;
         const unsigned duration = auditionMs(side);
         const unsigned elapsed = p.test ? std::min(duration, p.test->elapsedMs.load(std::memory_order_relaxed)) : 0;
-        const unsigned remaining = (duration - elapsed + 99) / 100;
+        constexpr int center = (scoreArea.top + scoreArea.bottom) / 2;
         const auto blocked = listenBlocker();
         well(24, 120, 528, 268, glass);
-        text(46, 141, 60, 50, L"琥珀", 22, paper, DT_LEFT, 700);
-        rect(106, 157, 1, 18, rim);
-        text(122, 141, 180, 50, L"电钢琴", 14, sub);
-        digit(444, 144, digitMasks[remaining / 10]);
-        rect(473, 184, 4, 4, amber);
-        digit(481, 144, digitMasks[remaining % 10]);
-        text(513, 168, 20, 28, L"s", 20, sub, DT_LEFT, 600, 1);
-        rect(46, 210, 484, 1, rim);
         if (blocked) {
-            text(45, 212, 486, 174, blocked, 17, p.pending ? sub : amber, DT_CENTER, 600);
+            text(45, center - 24, 486, 48, blocked, 17, p.pending ? sub : amber, DT_CENTER, 600);
             return;
         }
 
@@ -679,10 +671,10 @@ class Face {
         const int cursor = 80 + int(448 * elapsed / duration);
         for (int i = 0; i <= 32; ++i) {
             const int h = i % 8 == 0 ? 7 : i % 4 == 0 ? 4 : 2;
-            rect(80 + i * 14, 298 - h / 2, 1, h, i % 8 == 0 ? sub : rim);
+            rect(80 + i * 14, center - h / 2, 1, h, i % 8 == 0 ? sub : rim);
         }
         for (int c = 0; c < 2; ++c) {
-            const int y = 260 + 76 * c;
+            const int y = center + (c ? 60 : -60);
             const bool selected = side == Side::stereo || int(side) == c;
             const auto& bars = side == Side::stereo ? stereo[c] : solo[0];
             const bool live = selected && p.test && bars[std::min(111u, elapsed * 112 / duration)] > 0;
@@ -698,9 +690,9 @@ class Face {
             }
         }
         if (p.test && !p.reducedMotion) {
-            rect(cursor, 229, 1, 138, paper);
-            rect(cursor - 2, 228, 5, 3, paper);
-            rect(cursor - 2, 365, 5, 3, paper);
+            rect(cursor, center - 111, 1, 223, paper);
+            rect(cursor - 2, center - 112, 5, 3, paper);
+            rect(cursor - 2, center + 110, 5, 3, paper);
         }
     }
 
