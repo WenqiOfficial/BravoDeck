@@ -8,6 +8,17 @@ inline bool outputReady(const Device& device, OutputState output) {
     return device.ready() && output == OutputState::active;
 }
 
+inline int checkedRecoveryResult(const OutputCheck& output) {
+    if (output.state != OutputState::active)
+        return ERROR_NOT_READY;
+    return output.progress.state == PlaybackState::stalled ? playbackStalled : ERROR_SUCCESS;
+}
+
+inline bool sameStalledOutput(const OutputCheck& first, const OutputCheck& second) {
+    return !first.endpointId.empty() && first.endpointId == second.endpointId &&
+           checkedRecoveryResult(first) == playbackStalled && checkedRecoveryResult(second) == playbackStalled;
+}
+
 // Session enumeration can involve several COM calls. Only do it for a genuine fault.
 template <typename CheckIdle>
 bool shouldAutoRestart(const Device& device, OutputState output, int asioState, CheckIdle idle) {

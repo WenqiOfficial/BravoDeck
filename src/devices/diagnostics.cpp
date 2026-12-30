@@ -39,6 +39,18 @@ PCWSTR outputText(OutputState state) {
     }
 }
 
+wstring progressText(const PlaybackProgress& check) {
+    switch (check.state) {
+    case PlaybackState::advancing: return L"缓冲有消耗，播放时钟前进";
+    case PlaybackState::stalled:
+        return L"停滞 · " + std::to_wstring(check.elapsedMs) + L" ms · " +
+               std::to_wstring(check.bufferFrames) + L" 帧未消耗";
+    case PlaybackState::busy: return L"设备被占用";
+    case PlaybackState::unknown: return L"无法确认";
+    default: return L"未检测";
+    }
+}
+
 wstring versionText(const wstring& s) {
     if (s.empty() || s.size() > 23 || s.find_first_not_of(L"0123456789.") != wstring::npos ||
         s.front() == L'.' || s.back() == L'.' || s.find(L"..") != wstring::npos)
@@ -64,11 +76,18 @@ PCWSTR advice(const Device& device, const OutputCheck& out, int asioState) {
     if (out.state == OutputState::inactive)
         return L"请在系统声音中检查输出是否启用，并确认连接。";
     if (!device.ready() || out.state == OutputState::missing)
-        return L"停止播放和录音后先重启声卡，无效再重置 USB。";
+        return L"停止播放和录音后先重启音频接口，无效再重置 USB。";
+    if (out.progress.state == PlaybackState::stalled)
+        return device.isSk02() ? L"暂停播放、调低耳放，在「设备恢复」中重置 USB 端口。" :
+                                 L"停止播放和录音后，在「设备恢复」中检查连接。";
+    if (out.progress.state == PlaybackState::busy)
+        return L"共享输出被占用。请关闭独占播放程序后重新检查。";
     if (out.volume == VolumeState::muted || out.volume == VolumeState::zero)
         return L"请先调低耳放音量，再检查 Windows 静音和音量。";
     if (out.multimedia != Route::selected && out.multimedia != Route::unknown)
         return L"默认输出未指向此设备。请核对系统和播放器输出。";
+    if (out.progress.state == PlaybackState::unknown)
+        return L"未能确认播放进度，请稍后重新检查。";
     if (out.sessions.playback == Activity::playing)
         return L"有播放会话。若仍无声，请检查声卡输入和耳机连接。";
     if (auto reason = testBlocker(out, asioState))
@@ -84,6 +103,10 @@ PCWSTR testBlocker(const OutputCheck& out, int asioState) {
         return L"仅支持立体声输出";
     if (asioState != 0)
         return asioState < 0 ? L"无法确认 ASIO 状态" : L"请先释放 ASIO 音频流";
+    if (out.progress.state == PlaybackState::stalled)
+        return L"播放停滞，请先恢复设备";
+    if (out.progress.state == PlaybackState::busy)
+        return L"请先释放独占输出";
     if (out.sessions.playback == Activity::playing || out.sessions.recording == Activity::playing)
         return L"请先停止播放和录音";
     if (!out.sessions.idle() || out.sessions.playback != Activity::idle)
@@ -101,8 +124,12 @@ Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, c
     swprintf_s(clock, L"%02u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
     d.time = clock;
     d.output = std::move(output);
-    const auto& out = d.output;
-    d.ready = outputReady(device, out.state);
+    auto& out = d.output;
+    // A change of ASIO ownership invalidates the preceding shared-mode observation.
+    if (asio.state != 0 || !outputReady(device, out.state))
+        out.progress = {};
+    d.stalled = out.progress.state == PlaybackState::stalled;
+    d.ready = outputReady(device, out.state) && !d.stalled;
     d.volumeBlocked = d.ready && !asio.running() &&
                       (out.volume == VolumeState::muted || out.volume == VolumeState::zero);
     if (device.id.empty())
@@ -113,8 +140,14 @@ Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, c
         d.headline = L"Windows 设备错误 " + std::to_wstring(device.problem);
     else if (!device.started)
         d.headline = L"设备尚未启动";
+    else if (d.stalled)
+        d.headline = L"播放停滞 · 时钟未前进";
     else if (d.volumeBlocked)
         d.headline = out.volume == VolumeState::muted ? L"Windows 输出已静音" : L"Windows 输出音量为零";
+    else if (out.progress.state == PlaybackState::unknown)
+        d.headline = L"端点在线 · 播放进度未确认";
+    else if (out.progress.state == PlaybackState::busy)
+        d.headline = L"端点在线 · 共享输出被占用";
     else
         d.headline = wstring(L"输出端点") + outputText(out.state);
     d.advice = advice(device, out, asio.state);
@@ -127,6 +160,7 @@ Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, c
                       out.peak == Peak::quiet ? L"未见峰值" : L"未知";
     d.signal = wstring(volumeText(out.volume)) + L" / " + peak;
     d.asio = asio.summary();
+    d.progress = progressText(out.progress);
 
     // Only publish recognized model labels, bounded version numbers and derived states.
     // Never include friendly names, raw IDs, registry paths or host process details.
@@ -139,6 +173,7 @@ Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, c
         {L"多媒体 / 通信", d.route},
         {L"播放 / 录音", d.sessions},
         {L"系统音量 / 峰值", d.signal},
+        {L"共享播放进度", d.progress},
         {L"ASIO 驱动（全局）", d.asio}
     };
     return d;

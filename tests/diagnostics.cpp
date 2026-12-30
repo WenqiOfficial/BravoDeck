@@ -1,6 +1,8 @@
 #include "audio/audition.h"
+#include "audio/playback.h"
 #include "devices/diagnostics.h"
 #include "devices/history.h"
+#include "devices/recovery_policy.h"
 #include <cfg.h>
 #include <cmath>
 #include <cstdio>
@@ -37,9 +39,71 @@ int main() {
     const auto ready = status();
     CHECK(ready.ready && !testBlocker(out, 0));
     CHECK(ready.format == L"192000 Hz / 32 bit" && ready.route == L"本设备 / 其他设备");
-    CHECK(ready.signal == L"未静音 / 未见峰值" && ready.report.size() == 9);
+    CHECK(ready.signal == L"未静音 / 未见峰值" && ready.report.size() == 10);
     CHECK(ready.text().find(L"Fosi Audio SK02") != wstring::npos);
     CHECK(ready.text().find(L"PRIVATE") == wstring::npos);
+    // Reproduce the SK02 after resume: sessions active, full 100 ms buffer,
+    // both clocks stationary even though Start and all position calls succeeded.
+    out.sessions.playback = Activity::playing;
+    CHECK(canCheckPlayback(out, 0) && !status().stalled);
+    PlaybackWindow freeze(19200), silent(19200), oneClock(19200), noHardware(19200), partial(19200);
+    for (unsigned ms = 0; ms < 1000; ms += 40) {
+        CHECK(freeze.sample(ms, 19200, 0, 0) == PlaybackState::unchecked);
+        CHECK(oneClock.sample(ms, 19200, 0, ms) == PlaybackState::unchecked);
+        CHECK(noHardware.sample(ms, 19200, 0, std::nullopt) == PlaybackState::unchecked);
+        CHECK(partial.sample(ms, 19200 - ms, 0, 0) == PlaybackState::unchecked);
+    }
+    out.progress = {freeze.sample(1016, 19200, 0, 0), 19200, 1016};
+    CHECK(out.progress.state == PlaybackState::stalled);
+    CHECK(checkedRecoveryResult(out) == playbackStalled && sameStalledOutput(out, out));
+    auto recheck = out;
+    recheck.endpointId = L"other";
+    CHECK(!sameStalledOutput(out, recheck));
+    recheck = out;
+    recheck.state = OutputState::missing;
+    CHECK(!sameStalledOutput(out, recheck) && checkedRecoveryResult(recheck) == ERROR_NOT_READY);
+    recheck = out;
+    recheck.progress.state = PlaybackState::advancing;
+    CHECK(!sameStalledOutput(out, recheck) && checkedRecoveryResult(recheck) == ERROR_SUCCESS);
+    CHECK(!shouldAutoRestart(device, out.state, 0, [](const wstring&) { return true; }));
+    CHECK(status().stalled && !status().ready && status().advice.find(L"重置 USB") != wstring::npos);
+    CHECK(status().text().find(L"19200 帧未消耗") != wstring::npos);
+    CHECK(status().text().find(L"PRIVATE") == wstring::npos);
+    CHECK(oneClock.sample(1016, 19200, 0, 1016) == PlaybackState::unknown);
+    CHECK(noHardware.sample(1016, 19200, 0, std::nullopt) == PlaybackState::unknown);
+    CHECK(partial.sample(1016, 15000, 0, 0) == PlaybackState::unknown);
+    CHECK(PlaybackWindow(19200).sample(1016, 19200, 0, 0) == PlaybackState::unknown);
+    CHECK(PlaybackWindow(19200).sample(40, 19201, 0, 0) == PlaybackState::unknown);
+    CHECK(PlaybackWindow(19200).sample(5000, 19200, 0, 0) == PlaybackState::unknown);
+    CHECK(silent.sample(0, 19200, 0, 8765) == PlaybackState::unchecked);
+    CHECK(silent.sample(45, 11520, 61440, 16445) == PlaybackState::advancing);
+    CHECK(PlaybackWindow(4800).sample(40, 3100, 1700, std::nullopt) == PlaybackState::advancing);
+    for (int state : {-1, 1, 2, 3, 4}) {
+        asio.state = state;
+        CHECK(!canCheckPlayback(out, state) && !status().stalled);
+    }
+    asio.state = 0;
+    out.sessions = {Activity::idle, Activity::absent};
+    CHECK(testBlocker(out, 0) && canCheckPlayback(out, 0));
+    out.progress = {PlaybackState::advancing};
+    CHECK(status().ready && !status().stalled && !testBlocker(out, 0));
+    for (auto state : {PlaybackState::unknown, PlaybackState::busy}) {
+        out.progress = {state};
+        CHECK(!status().stalled && status().headline != ready.headline);
+        CHECK(status().advice.find(L"重置 USB") == wstring::npos);
+    }
+    out.progress = {};
+    for (auto activity : {Activity::playing, Activity::unknown}) {
+        auto unsafe = out;
+        unsafe.sessions.recording = activity;
+        CHECK(!canCheckPlayback(unsafe, 0));
+    }
+    auto unsafe = out;
+    unsafe.sessions.playback = Activity::unknown;
+    CHECK(!canCheckPlayback(unsafe, 0));
+    unsafe = out;
+    unsafe.endpointId.clear();
+    CHECK(!canCheckPlayback(unsafe, 0));
     CHECK(!diagnose({}, {}, {}, {}).ready);
     for (const int state : {-1, 1, 2, 3, 4})
         CHECK(testBlocker(out, state));

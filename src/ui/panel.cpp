@@ -18,7 +18,7 @@ struct DeviceScan {
     wstring version;
     HRESULT result{};
 
-    void probe(const wstring& wanted, bool diagnostics) {
+    void probe(const wstring& wanted, bool diagnostics, OutputProbe mode) {
         result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(result))
             return;
@@ -29,7 +29,7 @@ struct DeviceScan {
             input = probeEndpoint(selected.id, true);
         }
         if (diagnostics)
-            check = checkOutput(selected.id);
+            check = checkOutput(selected.id, selected.ready() ? mode : OutputProbe::snapshot);
         version = asioVersion();
         CoUninitialize();
     }
@@ -168,15 +168,18 @@ void Panel::scan(const wstring& device) {
     }
     pending = std::make_shared<DeviceScan>();
     auto wanted = requested.empty() ? preferred() : requested;
+    const auto mode = (verifyProgress || diagnosis.stalled) && !test && !process
+                          ? OutputProbe::silentPlayback : OutputProbe::snapshot;
     try {
         std::thread([work = pending, hwnd = window, wanted = std::move(wanted),
-                     diagnostics = page == Page::recovery] {
-            work->probe(wanted, diagnostics);
+                     diagnostics = page == Page::recovery, mode] {
+            work->probe(wanted, diagnostics, mode);
             work->ready = true;
             PostMessageW(hwnd, scanReady, 0, 0);
         }).detach();
     } catch (const std::system_error&) {
         pending.reset();
+        verifyProgress = false;
         requested.clear();
         diagnosis = {};
         notify(L"无法启动设备扫描", true);
@@ -203,6 +206,7 @@ void Panel::finishScan() {
     }
     auto device = std::move(requested);
     requested.clear();
+    verifyProgress = false;
     if (FAILED(result->result)) {
         diagnosis = {};
         notify(L"音频服务初始化失败", true);
@@ -286,6 +290,7 @@ void Panel::notify(const wstring& text, bool failed) {
 
 void Panel::change(Page target) {
     cancelTest();
+    verifyProgress = target == Page::recovery;
     confirmation = Action::none;
     diagnosis = {};
     page = target;
@@ -335,8 +340,10 @@ void Panel::diagnosePage(DiagnosticTab target) {
     }
     if (target == DiagnosticTab::history)
         historyReadable = readHistory(history);
-    if (target == DiagnosticTab::listen)
+    if (target == DiagnosticTab::listen) {
+        verifyProgress = true;
         scan();
+    }
 }
 
 void Panel::startTest(Side side) {
@@ -513,14 +520,18 @@ void Panel::command(Control c) {
         linked = !linked;
         break;
     case Action::recovery:
-        change(Page::recovery);
+        if (page == Page::recovery)
+            diagnosePage(DiagnosticTab::history);
+        else
+            change(Page::recovery);
         break;
     case Action::diagnosticTab:
         diagnosePage(static_cast<DiagnosticTab>(v));
         break;
     case Action::refreshCheck:
-        if (page == Page::recovery && !test && !process) {
+        if (page == Page::recovery && !pending && !test && !process) {
             confirmation = Action::none;
+            verifyProgress = true;
             scan();
         }
         break;
@@ -628,9 +639,15 @@ void Panel::pollJob() {
         notify(job == Job::install ? L"安装完成" : L"声卡输出端点已就绪");
     else if (code == ERROR_CANCELLED || code == 1602)
         notify(L"已取消");
-    else if (code == ERROR_SUCCESS_REBOOT_REQUIRED)
-        notify(L"请重启 Windows 完成操作");
-    else if (job == Job::install && code == 13)
+    else if (code == playbackStalled && job != Job::install)
+        notify(job == Job::cycle ? L"重连后播放仍停滞，请检查接线及 USB 接口" :
+                                   L"音频接口已重启，播放仍停滞，请手动重置 USB", true);
+    else if (code == ERROR_SUCCESS_REBOOT_REQUIRED) {
+        if (job == Job::restart)
+            notify(L"接口未即时重启（3010），请停止播放后尝试重置 USB", true);
+        else
+            notify(L"请重启 Windows 完成操作");
+    } else if (job == Job::install && code == 13)
         notify(L"文件与已验证的官方版本不符，安装已停止", true);
     else if (job == Job::install)
         notify(L"安装失败，可从 Fosi 支持页下载后选本地安装" + codeText(code), true);
@@ -646,6 +663,7 @@ void Panel::pollJob() {
         notify(L"设备尚未恢复，请检查 USB 连接" + codeText(code), true);
     if (!saved)
         notify(message + L" · 记录未保存", true);
+    verifyProgress = page == Page::recovery && job != Job::install;
     job = Job::none;
     scan();
 }
@@ -877,8 +895,10 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             if (confirmation != Action::none)
                 command({{}, Action::cancelConfirm, 0, true});
         }
-        if (!hidden && wp == PBT_APMRESUMEAUTOMATIC)
+        if (!hidden && wp == PBT_APMRESUMEAUTOMATIC) {
+            verifyProgress = page == Page::recovery;
             SetTimer(window, scanTimer, 1800, nullptr);
+        }
         return TRUE;
     case WM_DEVICECHANGE:
         if (!hidden && wp == DBT_DEVNODES_CHANGED)

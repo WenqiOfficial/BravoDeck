@@ -118,7 +118,7 @@ struct Panel {
     Device selected;
     std::shared_ptr<DeviceScan> pending;
     wstring requested;
-    bool rescan{}, wantInput{};
+    bool rescan{}, wantInput{}, verifyProgress{};
     ComPtr<IAudioEndpointVolumeCallback> volumeCallback;
     ULONGLONG lastRefresh{}, retryAfter{};
     Endpoint audio;

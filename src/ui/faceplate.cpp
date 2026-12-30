@@ -114,11 +114,12 @@ wstring khz(int rate) {
 wstring recoveryResult(DWORD code) {
     switch (code) {
     case ERROR_SUCCESS: return L"端点已就绪";
+    case playbackStalled: return L"播放仍停滞";
     case ERROR_NOT_READY: return L"等待就绪超时";
     case ERROR_NOT_FOUND: return L"未找到设备或端口";
     case ERROR_ACCESS_DENIED: return L"权限不足";
     case ERROR_CANCELLED: return L"已取消";
-    case ERROR_SUCCESS_REBOOT_REQUIRED: return L"需重启 Windows";
+    case ERROR_SUCCESS_REBOOT_REQUIRED: return L"需重启 Windows · 3010";
     default: return L"错误码  " + std::to_wstring(code);
     }
 }
@@ -235,7 +236,9 @@ class Face {
         text(51, 0, 157, 48, L"BravoDeck", 23, paper, DT_LEFT, 700, 2);
         auto picker = control(Action::select, 188, 8, 237, 32);
         well(188, 9, 237, 30, glass);
-        led(203, 24, green, p.page == Page::recovery ? p.diagnosis.ready : p.audio.active());
+        const bool stalled = p.page == Page::recovery && p.diagnosis.stalled;
+        led(203, 24, stalled ? amber : green,
+            p.page == Page::recovery ? (p.diagnosis.ready || stalled) : p.audio.active());
         text(216, 9, 175, 30, p.selected.id.empty() ? L"选择设备" : p.selected.name, 14,
              p.hover == picker || p.focus == picker ? amber : paper);
         stroke(402, 22, 407, 27, sub);
@@ -582,32 +585,38 @@ class Face {
             well(24, 146, 528, 254, glass);
             int y = 152;
             for (const auto& row : d.report) {
-                text(42, y, 140, 27, row.label, 13, sub);
-                text(182, y, 354, 27, row.value, 13, paper);
-                y += 27;
+                text(42, y, 140, 24, row.label, 13, sub);
+                text(182, y, 354, 24, row.value, 13, paper);
+                y += 24;
             }
             key(Action::refreshCheck, 24, 418, 256, 40, L"刷新报告", 0, false, idle);
             key(Action::copyReport, 296, 418, 256, 40, L"复制诊断报告", 0, true, idle);
             return;
         }
         well(24, 120, 528, 236, glass);
-        led(47, 146, d.ready && !d.volumeBlocked ? green : amber, true);
+        const bool uncertain = d.output.progress.state == PlaybackState::unknown ||
+                               d.output.progress.state == PlaybackState::busy;
+        led(47, 146, d.ready && !d.volumeBlocked && !uncertain ? green : amber, true);
         text(64, 124, 338, 44, d.headline, 17, paper, DT_LEFT, 700);
         text(400, 126, 132, 40, p.pending ? L"检查中…" : L"快照   " + d.time, 13, sub, DT_RIGHT);
         rect(44, 171, 488, 1, rim);
-        auto line = [&](int y, PCWSTR label, const wstring& value) {
-            text(44, y, 157, 32, label, 13, sub);
-            text(201, y, 331, 32, value, 14, paper, DT_RIGHT);
+        auto line = [&](int y, PCWSTR label, const wstring& value, bool warning = false) {
+            text(44, y, 157, 29, label, 13, sub);
+            text(201, y, 331, 29, value, 14, warning ? amber : paper, DT_RIGHT);
         };
-        line(180, L"Windows 共享格式", d.format);
-        line(213, L"默认多媒体 / 通信", d.route);
-        line(246, L"播放 / 录音会话", d.sessions);
-        line(279, L"系统音量 / 数字峰值", d.signal);
-        line(312, L"ASIO 驱动（全局）", d.asio);
+        line(176, L"Windows 共享格式", d.format);
+        line(205, L"默认多媒体 / 通信", d.route);
+        line(234, L"播放 / 录音会话", d.sessions);
+        line(263, L"系统音量 / 数字峰值", d.signal, d.volumeBlocked);
+        line(292, L"共享播放进度", d.progress, d.stalled || uncertain);
+        line(321, L"ASIO 驱动（全局）", d.asio);
         rect(25, 377, 3, 18, amber);
         text(40, 365, 511, 42, d.advice, 14, paper);
-        key(Action::sound, 24, 418, 256, 40, L"系统声音", 0, false, !p.process);
-        key(Action::refreshCheck, 296, 418, 256, 40, L"重新检查", 0, true, idle);
+        if (d.stalled)
+            key(Action::recovery, 24, 418, 256, 40, L"前往设备恢复", 0, true, idle);
+        else
+            key(Action::sound, 24, 418, 256, 40, L"系统声音", 0, false, !p.process);
+        key(Action::refreshCheck, 296, 418, 256, 40, L"重新检查", 0, !d.stalled, idle);
     }
 
     void listenPage() {
@@ -628,7 +637,7 @@ class Face {
         }
         text(24, 298, 528, 28, L"先调低耳放音量，再点击要试听的声道。", 15, amber, DT_LEFT, 700);
         text(24, 328, 528, 26, L"仅向所选设备发送 0.7 秒测试音，不改系统音量或格式。", 13, sub);
-        auto blocked = d.ready ? testBlocker(d.output, p.asio.state) : L"设备尚未就绪";
+        auto blocked = (d.ready || d.stalled) ? testBlocker(d.output, p.asio.state) : L"设备尚未就绪";
         const bool canPlay = !blocked && !p.test && !p.process && !p.pending;
         const auto status = p.test ? (p.test->stop ? L"正在停止…" :
                                        p.test->side == Side::left ? L"正在试听左声道" : L"正在试听右声道") :
@@ -664,7 +673,7 @@ class Face {
                 swprintf_s(when, L"%02u-%02u  %02u:%02u:%02u", date.wMonth, date.wDay,
                            date.wHour, date.wMinute, date.wSecond);
             const auto action = event.mode == RecoveryMode::automatic ? L"自动重启" :
-                                event.mode == RecoveryMode::cycle ? L"重置 USB" : L"重启声卡";
+                                event.mode == RecoveryMode::cycle ? L"重置 USB" : L"重启音频接口";
             text(42, y, 158, 29, when, 14, sub, DT_LEFT, 500, 1);
             text(216, y, 132, 29, action, 13, paper);
             text(339, y, 193, 29, recoveryResult(event.code), 13, event.code ? amber : green, DT_RIGHT);
@@ -675,17 +684,20 @@ class Face {
         const bool cycle = p.confirmation == Action::cycle;
         if (p.confirmation == Action::none) {
             const bool missing = p.selected.id.empty();
-            text(24, 332, 528, 30, missing ? L"未选择可恢复的设备。" : L"恢复前请停止播放和录音。",
-                 15, paper, DT_LEFT, 700);
+            const bool stalled = p.diagnosis.stalled && p.selected.isSk02();
+            text(24, 332, 528, 30, missing ? L"未选择可恢复的设备。" :
+                 stalled ? L"SK02 播放停滞，建议重置 USB 端口。" : L"恢复前请停止播放和录音。",
+                 15, stalled ? amber : paper, DT_LEFT, 700);
             text(24, 365, 528, 26, missing ? L"请检查 USB 连接，再从顶部选择设备。" :
-                 L"先重启声卡。若仍无声，再重置 USB 端口。", 13, sub);
-            key(Action::restart, 24, 418, 256, 40, L"重启声卡", 0, false, enabled);
-            key(Action::cycle, 296, 418, 256, 40, L"重置 USB 端口", 0, false, enabled);
+                 stalled ? L"请先暂停播放和录音并调低耳放，避免重连时突然出声。" :
+                 L"接口重启只针对音频功能。重置 USB 会让整台设备重新连接。", 13, sub);
+            key(Action::restart, 24, 418, 256, 40, L"重启音频接口", 0, false, enabled);
+            key(Action::cycle, 296, 418, 256, 40, L"重置 USB 端口", 0, stalled, enabled);
         } else {
             const auto question = clear ? L"清空当前账户的所有恢复记录？" :
-                                  cycle ? L"确认重置 USB 端口？" : L"确认重启所选声卡？";
+                                  cycle ? L"确认重置 USB 端口？" : L"确认重启所选音频接口？";
             const auto impact = clear ? L"清空后无法撤销。设备和音频偏好不受影响。" :
-                                cycle ? L"同一 USB 设备的全部接口会断开并重新连接。" :
+                                cycle ? L"请先调低耳放。同一 USB 设备的全部接口会断开并重新连接。" :
                                         L"此设备的播放与录音都会中断，需要管理员权限。";
             text(24, 332, 528, 30, question, 15, amber, DT_LEFT, 700);
             text(24, 365, 528, 26, impact, 13, paper);
