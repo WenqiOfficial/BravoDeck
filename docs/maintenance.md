@@ -21,10 +21,10 @@ CMakeLists.txt 中的 project 版本是唯一版本来源。维护者更新版�
 
 ## 设备支持
 
-配置 CMake 后可离线运行五组回归测试。设备选择和恢复策略覆盖同名设备、离线、完整 ID、复合 USB 接口、PnP 状态、ASIO 占用、会话检查与恢复成功条件。诊断测试覆盖路由、静音、试听保护、报告字段、历史上限、左右声道样本和预先取消。面板测试覆盖不同工作区和 DPI 下的贴边、定位、损坏布局、托盘格式传递与预设识别。场景测试覆盖文件格式、参数范围、精确匹配、忙碌与失联、未选项目、部分失败和回读冲突。Windows CI 在打包前运行相同检查。离线测试不访问真实设备或播放音频。
+配置 CMake 后可离线运行六组回归测试。设备选择和恢复策略覆盖同名设备、离线、完整 ID、复合 USB 接口、PnP 状态、ASIO 占用、会话检查与恢复成功条件。诊断测试覆盖路由、静音、试听保护、报告字段、历史上限、左右声道样本和预先取消。面板测试覆盖不同工作区和 DPI 下的贴边、定位、损坏布局、托盘格式传递与预设识别。场景测试覆盖文件格式、参数范围、精确匹配、忙碌与失联、未选项目、部分失败和回读冲突。更新测试覆盖版本顺序、重定向目标、检查间隔、正式版元数据、重复附件、字节数和摘要不符。Windows CI 在打包前运行相同检查。离线测试不访问真实设备或播放音频。
 
 ```powershell
-cmake --build build --config Release --target device_selection_tests recovery_policy_tests diagnostics_tests panel_tests scene_tests
+cmake --build build --config Release --target device_selection_tests recovery_policy_tests diagnostics_tests panel_tests scene_tests update_tests
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
@@ -33,6 +33,19 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ## 资源占用
 
 在 Release 下以 `BravoDeck.exe --tray` 启动。等待初始化完成后查看进程 PrivateMemorySize64 与 WorkingSet64，除以 1048576 得到 MiB。分别记录仅托盘和展开面板两种情况。面板打开时要合计两个进程的私有内存。为避免计入安装器和设备恢复工具，在这些操作结束后再采样。开发机 Windows x64 上一次托盘采样为 1,708,032 字节私有提交及 11,456,512 字节工作集。
+
+### 0.6.0 开发机对照
+
+沿用 0.5.0 的隔离桌面、96 DPI、空闲 SK02 和采样间隔。将隔离副本版本设为 0.4.1，以验证下载正式版 0.5.0 的完整路径。向导启动替换为测试进程，程序使用临时设置。表内单位为 KiB，下载、动画和安装器的瞬时占用不在采样内。
+
+| 视图 | 托盘私有提交 | 面板私有提交 | 合计私有提交 | 托盘工作集 | 面板工作集 | GDI 对象（托盘 / 面板） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 仅托盘 | 1500 | — | 1500 | 9400 | — | 7 / — |
+| Mini Deck | 1500 | 5412 | 6912 | 9400 | 31652 | 7 / 57 |
+| 完整面板 | 1500 | 5800 | 7300 | 9400 | 32336 | 7 / 67 |
+| 更新页，临时文件已清理 | 1464 | 5912 | 7376 | 9672 | 32480 | 7 / 70 |
+
+各状态静置 5 秒的 CPU 时间增量均为 0 ms，受计时精度限制。四档 DPI 各快速往返 24 次，预热后 GDI 对象数均无增长。此项检查不衡量实际显示器刷新率。
 
 ### 0.5.0 开发机对照
 
