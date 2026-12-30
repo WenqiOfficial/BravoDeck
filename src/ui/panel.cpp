@@ -243,6 +243,7 @@ void Panel::finishScan() {
         retryScan();
     if (!input)
         outputActive = audio.active();
+    motion.dial = 0;
     knob = audio.gain;
     asio = readAsio();
     version = std::move(result->version);
@@ -270,12 +271,28 @@ void Panel::finishScan() {
     InvalidateRect(window, nullptr, FALSE);
 }
 
+void Panel::stopMotion() {
+    if (motionRunning)
+        KillTimer(window, motionTimer);
+    motionRunning = false;
+    motion = {};
+    knob = audio.gain;
+}
+
 void Panel::animate() {
-    animStart = GetTickCount64();
-    if (!reducedMotion && !placement.mini)
-        SetTimer(window, motionTimer, 16, nullptr);
-    else
+    const auto now = GetTickCount64();
+    if (page != Page::mixer || pressed.action == Action::knob)
         knob = audio.gain;
+    motion.track(now, knob, audio.gain);
+    if (!hover.button)
+        motion.hover = 0;
+    if (reducedMotion || placement.mini || !motion.active())
+        stopMotion();
+    else if (!motionRunning) {
+        motionRunning = SetTimer(window, motionTimer, 16, nullptr) != 0;
+        if (!motionRunning)
+            stopMotion();
+    }
     InvalidateRect(window, nullptr, FALSE);
 }
 
@@ -304,12 +321,9 @@ void Panel::setMini(bool mini) {
     controls.clear();
     pressed = hover = focus = {};
     message.clear();
-    pageStart = 0;
-    if (mini) {
-        KillTimer(window, motionTimer);
-        knob = audio.gain;
+    stopMotion();
+    if (mini)
         dialBitmap = {};
-    }
     restorePosition();
     savePosition();
 }
@@ -322,7 +336,8 @@ void Panel::change(Page target) {
     page = target;
     controls.clear();
     hover = pressed = focus = {};
-    pageStart = GetTickCount64();
+    // The mixer has fixed dirty regions for the meter and flip. Keep it anchored.
+    motion.page = page == Page::mixer ? 0 : GetTickCount64();
     if (!process)
         message.clear();
     error = false;
@@ -857,7 +872,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         hidden = true;
         ShowWindow(window, SW_HIDE);
-        for (auto id : {monitorTimer, meterTimer, motionTimer, flipTimer, scanTimer})
+        stopMotion();
+        for (auto id : {monitorTimer, meterTimer, flipTimer, scanTimer})
             KillTimer(window, id);
         pending.reset();
         rescan = false;
@@ -878,8 +894,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == SPI_SETCLIENTAREAANIMATION) {
             reducedMotion = motionDisabled();
             if (reducedMotion) {
-                KillTimer(window, motionTimer);
-                knob = audio.gain;
+                stopMotion();
                 resetMeter(meterFailed);
                 InvalidateRect(window, nullptr, FALSE);
             }
@@ -946,14 +961,19 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case processTimer:
             pollJob();
             break;
-        case motionTimer:
-            knob += (audio.gain - knob) * .35f;
-            if (GetTickCount64() - animStart >= 170) {
-                knob = audio.gain;
-                KillTimer(window, motionTimer);
-            }
-            InvalidateRect(window, nullptr, FALSE);
+        case motionTimer: {
+            if (!motionRunning)
+                break;
+            const auto now = GetTickCount64();
+            const bool dialOnly = motion.dial && !motion.hover && !motion.page;
+            motion.expire(now);
+            knob = motion.dial ? motion.position(now) : audio.gain;
+            if (!motion.active())
+                stopMotion();
+            const RECT dial = scaled({409, 68, 555, 214}, dpi);
+            InvalidateRect(window, dialOnly ? &dial : nullptr, FALSE);
             break;
+        }
         case noticeTimer:
             KillTimer(window, noticeTimer);
             message.clear();
@@ -1018,6 +1038,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         auto id = hit(x, y);
         if (id != hover) {
             hover = id;
+            motion.hover = id.button ? GetTickCount64() : 0;
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
             TrackMouseEvent(&track);
             animate();

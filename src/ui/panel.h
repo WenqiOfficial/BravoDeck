@@ -6,6 +6,7 @@
 #include "devices/recovery.h"
 #include "drivers/bravo.h"
 #include "placement.h"
+#include "motion.h"
 #include <chrono>
 #include <memory>
 #include <map>
@@ -75,7 +76,7 @@ struct Control {
     RECT rect{};
     Action action{};
     int value{};
-    bool enabled{};
+    bool enabled{}, button{};
     explicit operator bool() const { return enabled; }
     bool operator==(const Control& other) const { return action == other.action && value == other.value; }
 };
@@ -155,7 +156,8 @@ struct Panel {
     float knob{};
     DialBitmap dialBitmap;
     PaintCache paintCache;
-    ULONGLONG animStart{}, pageStart{};
+    PanelMotion motion;
+    bool motionRunning{};
 
     void scan(const wstring& device = {});
     void setMini(bool mini);
@@ -168,6 +170,7 @@ struct Panel {
     void change(Page target);
     void notify(const wstring& text, bool failed = false);
     void animate();
+    void stopMotion();
     void command(Control control);
     void diagnosePage(DiagnosticTab target);
     void startTest(Side side);

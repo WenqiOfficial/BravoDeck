@@ -195,6 +195,7 @@ class Face {
     void key(Action a, int x, int y, int w, int h, const wstring& label, int value = 0, bool active = false,
              bool enabled = true, int family = 0, int size = 14) {
         auto id = control(a, x, y, w, h, value, enabled);
+        p.controls.back().button = true;
         const bool down = p.pressed == id;
         const bool shared = a == Action::rate || a == Action::bit || a == Action::output;
         const bool preference = a == Action::asioBit || a == Action::buffer;
@@ -776,7 +777,7 @@ class Face {
 
   public:
     Face(Panel& owner, HDC target) : p(owner), dc(target) {
-        hoverAmount = std::min(1., double(GetTickCount64() - p.animStart) / 115.);
+        hoverAmount = p.reducedMotion ? 1. : p.motion.highlight(GetTickCount64());
     }
     enum class Part { full, meters, strip, score };
     void draw(Part part = Part::full) {
@@ -800,10 +801,8 @@ class Face {
                 text(19, 246, 375, 18, p.message, 12, p.error ? RGB(255, 150, 123) : amber, DT_CENTER);
             return;
         }
-        if (!p.reducedMotion) {
-            double t = std::min(1., double(GetTickCount64() - p.pageStart) / 160.);
-            yOffset = int(9 * (1 - t) * (1 - t) * (1 - t));
-        }
+        if (!p.reducedMotion)
+            yOffset = p.motion.offset(GetTickCount64());
         if (p.page == Page::mixer)
             mixer();
         else
