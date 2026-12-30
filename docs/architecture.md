@@ -34,6 +34,10 @@ WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后触发后台扫描。�
 
 打开「诊断与恢复」、切换到试听或手动刷新时，面板在后台扫描中按所选实例读取输出端点、共享格式、默认多媒体和通信角色、静音状态、峰值及会话。设备变更、默认输出变更和音量通知也会触发合并后的复查。托盘没有增加定时查询。显示的时间为快照生成时间，ASIO 状态是驱动全局值。
 
+首次进入诊断、主动复查和进入试听时，在快照之后针对同一输出端点发起一次 WASAPI 共享检测。采用当前混音格式，申请 100 ms 缓冲，只提交一次 [静音标记](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/ne-audioclient-_audclnt_bufferflags)，不写入测试音。允许已有 Windows 播放会话，ASIO 已加载、录音活动或会话状态不明时跳过。普通端点枚举和托盘空闲时不会启动此检测。
+
+每 40 ms 核对一次 [排队帧数](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getcurrentpadding)、[播放时钟](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclock-getposition)和[设备位置](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclock2-getdeviceposition)。确认缓冲消耗和位置前进后提前结束。判定停滞需要约一秒内至少八次有效观测，缓冲始终全满，流位置为零，设备位置可读取且不变。读数矛盾、时钟读取失败或采样超时均不能判定停滞。进度正常也不能证明耳机实际出声。
+
 诊断报告由固定字段生成。设备型号只允许已识别的 SK02、通用 USB Audio 或未选择。版本只接受长度受限的数字和点。预览和剪贴板从同一份字段列表取值。输出端点 ID 仅供程序内部精确寻址。
 
 试听线程重新核对实例、端点 ID、Windows 会话、音量状态与 ASIO，按 ID 打开 [WASAPI 共享输出](https://learn.microsoft.com/en-us/windows/win32/coreaudio/rendering-a-stream)。只接受双声道 32 位浮点混音格式，指定了声道掩码时须为前左和前右。每次生成单侧 500 Hz、0.7 秒的正弦信号，峰值约 −36 dBFS，首尾各 30 ms 线性渐变。实际听感音量取决于耳放和耳机。
@@ -44,7 +48,9 @@ WM_DEVICECHANGE 和 IMMNotificationClient 通知合并后触发后台扫描。�
 
 开启自动恢复后，登录或收到 [PBT_APMRESUMEAUTOMATIC](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumeautomatic) 时，托盘延时 8 秒检查首选设备。用户返回时可能收到的第二种通知不重复安排检查。持续故障在 4 秒后复核一次。提权进程取得恢复锁后再次读取首选设备和当前状态。每轮最多重启一次。
 
-设备离线、被禁用、状态未知或 ASIO 已加载时跳过。只有发现设备未启动、报告故障或缺少输出端点时，才检查匹配该实例的活动播放和录音端点。通过 [IAudioSessionEnumerator](https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nn-audiopolicy-iaudiosessionenumerator) 获取会话快照，检测到运行中的会话或查询失败均跳过自动操作。若其他活动端点身份不可读，也保守跳过。快照不能排除刚创建的流，不采集音频，也不按峰值判断设备是否故障。
+对已启动且端点在线的 SK02，开启上述选项后会检测共享播放进度。首次停滞后间隔四秒复查，仍为原设备、原输出且再次停滞才发出托盘提醒。这条路径不触发提权、自动重启或 USB 重置。
+
+只有设备未启动、报告故障或缺少输出端点时才考虑自动重启。设备离线、被禁用、状态未知或 ASIO 已加载时跳过。通过 [IAudioSessionEnumerator](https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nn-audiopolicy-iaudiosessionenumerator) 获取会话快照，检测到运行中的会话或查询失败均跳过自动重启。若其他活动端点身份不可读，也保守跳过。快照不能排除刚创建的流，不采集音频，也不按峰值判断设备是否故障。
 
 设备属性只去掉已知的 `{1}.` 前缀，完整实例 ID 忽略大小写匹配。手动 USB 重置先找到复合设备父节点与所在集线器，逐端口匹配驱动键。找不到准确目标时返回错误。重启命令结束或端口重置返回后，恢复进程持锁等待约 10 秒，按原 ID 重新定位设备节点。节点已启动、没有报告故障且 Windows 输出端点可用时才报告就绪。
 
