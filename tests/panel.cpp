@@ -1,4 +1,5 @@
 #include "app/tray.h"
+#include "ui/motion.h"
 #include "ui/placement.h"
 #include <cstdio>
 
@@ -8,6 +9,24 @@ using namespace deck;
 } } while (false)
 
 int main() {
+    PanelMotion motion;
+    CHECK(!motion.active() && motion.highlight(1000) == 1. && motion.offset(1000) == 0);
+    motion.page = motion.hover = 1000;
+    motion.track(1000, 0.f, 1.f);
+    CHECK(motion.offset(1000) == 6 && motion.highlight(1000) > 0.);
+    const float halfway = motion.position(1068);
+    CHECK(halfway == .875f);
+    motion.track(1068, halfway, 1.f);
+    CHECK(motion.dial == 1000);
+    motion.track(1068, halfway, 0.f);
+    CHECK(motion.position(1068) == halfway);
+    motion.expire(1096);
+    CHECK(!motion.hover && motion.page && motion.dial && motion.highlight(1096) == 1.);
+    motion.expire(1144);
+    CHECK(!motion.page && motion.active() && motion.position(1144) < halfway);
+    motion.expire(1204);
+    CHECK(!motion.active() && motion.position(1204) == 0.f);
+
     const RECT left{-1920, -240, 0, 800}, primary{0, 36, 1920, 1080};
     for (UINT dpi : {96, 120, 144, 192}) {
         Placement pos;
