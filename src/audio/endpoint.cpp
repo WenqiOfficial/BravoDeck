@@ -111,6 +111,13 @@ OutputState outputState(const wstring& id) {
     return findEndpoint(id, eRender, endpoint);
 }
 
+Format sharedOutputFormat(const wstring& device) {
+    ComPtr<IMMDevice> endpoint;
+    if (device.empty() || findEndpoint(device, eRender, endpoint) != OutputState::active)
+        return {};
+    return current(endpoint.Get());
+}
+
 namespace {
 Activity inspectSessions(IMMDevice* endpoint) {
     ComPtr<IAudioSessionManager2> manager;

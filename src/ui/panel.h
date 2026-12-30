@@ -5,13 +5,13 @@
 #include "devices/history.h"
 #include "devices/recovery.h"
 #include "drivers/bravo.h"
+#include "placement.h"
 #include <chrono>
 #include <memory>
 #include <map>
 #include <tuple>
 
 namespace deck {
-constexpr int width = 576, height = 542;
 enum class Page
 {
     mixer,
@@ -32,6 +32,8 @@ enum class Action
 {
     none,
     minimize,
+    compact,
+    pin,
     close,
     options,
     select,
@@ -115,6 +117,8 @@ struct PaintCache {
 struct Panel {
     HWND window{};
     UINT dpi{96};
+    Placement placement;
+    bool movingWindow{};
     std::vector<Device> hardware;
     Device selected;
     std::shared_ptr<DeviceScan> pending;
@@ -154,6 +158,11 @@ struct Panel {
     ULONGLONG animStart{}, pageStart{};
 
     void scan(const wstring& device = {});
+    void setMini(bool mini);
+    void loadPosition(UINT request);
+    void finishMove();
+    void restorePosition();
+    void savePosition();
     void retryScan();
     void finishScan();
     void change(Page target);

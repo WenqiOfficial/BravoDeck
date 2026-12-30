@@ -13,6 +13,8 @@ constexpr UINT showPanel = WM_APP + 1;
 constexpr UINT closeDeck = WM_APP + 2;
 constexpr UINT showSetup = WM_APP + 3;
 constexpr UINT jobFinished = WM_APP + 4;
+constexpr UINT showMini = WM_APP + 5;
+constexpr UINT showFull = WM_APP + 6;
 
 inline wstring executable() {
     wchar_t path[32768];
@@ -56,5 +58,5 @@ HANDLE launch(const wstring& arguments, bool elevated = false, HWND owner = null
 HANDLE setupDriver(bool offline, HWND owner);
 void openSound();
 void openVendor();
-int runPanel(bool setup);
+int runPanel(UINT request);
 } // namespace deck

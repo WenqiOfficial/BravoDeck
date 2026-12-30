@@ -1,0 +1,64 @@
+#include "app/tray.h"
+#include "ui/placement.h"
+#include <cstdio>
+
+using namespace deck;
+#define CHECK(condition) do { if (!(condition)) { \
+    std::fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); return 1; \
+} } while (false)
+
+int main() {
+    const RECT left{-1920, -240, 0, 800}, primary{0, 36, 1920, 1080};
+    for (UINT dpi : {96, 120, 144, 192}) {
+        Placement pos;
+        pos.mini = 1;
+        auto r = pos.bounds(left, dpi);
+        CHECK(r.right - r.left == MulDiv(miniWidth, dpi, 96));
+        CHECK(r.bottom - r.top == MulDiv(miniHeight, dpi, 96));
+        const auto threshold = MulDiv(10, dpi, 96);
+        OffsetRect(&r, left.right - r.right + threshold, left.bottom - r.bottom - threshold);
+        snapToWorkArea(r, left, dpi);
+        CHECK(r.right == left.right && r.bottom == left.bottom);
+        pos.remember(left, r);
+        CHECK(pos.valid() && pos.x == Placement::range && pos.y == Placement::range);
+        pos.mini = 0;
+        r = pos.bounds(primary, pos.fitDpi(primary, dpi));
+        CHECK(r.right == primary.right && r.bottom == primary.bottom);
+        CHECK(r.top >= primary.top && r.left >= primary.left);
+        OffsetRect(&r, primary.left - r.left + threshold + 1, primary.top - r.top - 1);
+        snapToWorkArea(r, primary, dpi);
+        CHECK(r.left == primary.left + threshold + 1 && r.top == primary.top);
+        pos.remember(primary, {-900, -900, -324, -358});
+        CHECK(pos.x == 0 && pos.y == 0);
+        const auto restored = pos.bounds(left, pos.fitDpi(left, dpi));
+        CHECK(restored.left == left.left && restored.top == left.top);
+    }
+    Placement corrupt;
+    corrupt.x = -1;
+    CHECK(!corrupt.valid());
+    corrupt = {};
+    corrupt.display[CCHDEVICENAME - 1] = L'x';
+    CHECK(!corrupt.valid());
+    for (const auto rate : rates) {
+        const auto fmt = unpackFormat(packFormat({rate, 32, 2}));
+        CHECK(fmt.rate == rate && fmt.bits == 32);
+    }
+    for (DWORD error : {0u, 1u, 259u, 0xc0000005u, 0x40000000u})
+        CHECK(!unpackFormat(error).rate);
+    CHECK(!packFormat({192000, 0, 2}) && !packFormat({0, 24, 2}));
+    Asio driver;
+    driver.installed = true;
+    for (const auto& preset : presets) {
+        driver.bits = preset.bits;
+        driver.delay = preset.delay;
+        CHECK(presetLabel(driver).find(preset.name) != wstring::npos);
+    }
+    driver.bits = 32;
+    driver.delay = 10;
+    CHECK(presetLabel(driver).find(L"日常") != wstring::npos);
+    driver.delay = 7;
+    CHECK(presetLabel(driver).find(L"自定义") != wstring::npos);
+    driver.state = -1;
+    CHECK(presetLabel(driver).find(L"7 ms") == wstring::npos);
+    return 0;
+}
