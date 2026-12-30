@@ -100,6 +100,7 @@ struct MeterFlip {
 
 constexpr RECT meterStrip{27, 169, 386, 237};
 constexpr RECT meterBars{55, 174, 374, 207};
+constexpr RECT dialArea{409, 68, 555, 214};
 constexpr RECT scoreArea{24, 120, 552, 389};
 RECT scaled(RECT area, UINT dpi);
 struct DeviceScan;
@@ -160,6 +161,7 @@ struct Panel {
     bool motionRunning{};
 
     void scan(const wstring& device = {});
+    bool switchingDevice() const { return !requested.empty() && !sameDevice(requested, selected.id); }
     void setMini(bool mini);
     void loadPosition(UINT request);
     void finishMove();

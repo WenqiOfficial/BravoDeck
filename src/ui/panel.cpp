@@ -354,6 +354,7 @@ void Panel::change(Page target) {
 }
 
 void Panel::gain(float value, int c) {
+    const bool muted = audio.muted;
     if (c >= 0 && linked) {
         float old = audio.levels[c];
         if (!audio.setVolume(value, c) || !audio.setVolume(value, 1 - c)) {
@@ -362,6 +363,12 @@ void Panel::gain(float value, int c) {
         }
     } else if (!audio.setVolume(value, c))
         notify(L"无法调整音量", true);
+    if (pressed.action == Action::knob && muted == audio.muted) {
+        knob = audio.gain;
+        const RECT area = scaled(dialArea, dpi);
+        InvalidateRect(window, &area, FALSE);
+        return;
+    }
     if (pressed || reducedMotion)
         knob = audio.gain;
     animate();
@@ -516,6 +523,7 @@ void Panel::command(Control c) {
         if (!sameDevice(id, selected.id)) {
             selected = {};
             audio.bind({});
+            knob = 0;
             capture = outputActive = false;
         }
         change(Page::mixer);
@@ -970,7 +978,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             knob = motion.dial ? motion.position(now) : audio.gain;
             if (!motion.active())
                 stopMotion();
-            const RECT dial = scaled({409, 68, 555, 214}, dpi);
+            const RECT dial = scaled(dialArea, dpi);
             InvalidateRect(window, dialOnly ? &dial : nullptr, FALSE);
             break;
         }

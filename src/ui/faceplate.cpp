@@ -10,7 +10,7 @@ constexpr Color orange = RGB(255, 148, 66), amber = RGB(255, 182, 99), green = R
 constexpr Color face = RGB(43, 46, 50), ink = RGB(14, 16, 18), rim = RGB(71, 75, 79);
 constexpr Color paper = RGB(238, 236, 228), sub = RGB(174, 180, 184), dim = RGB(116, 123, 127);
 constexpr Color glass = RGB(17, 21, 21);
-constexpr Color unlit = RGB(45, 40, 33);
+constexpr Color unlit = RGB(39, 37, 32);
 constexpr double rad = 3.14159265358979 / 180.0;
 constexpr int dialSide = 144;
 
@@ -92,11 +92,14 @@ void renderDial(DialBitmap& dial) {
         }
     };
     for (int i = 0; i <= 40; ++i) {
-        bool major = i % 5 == 0;
-        mark(i / 40., 61.5, major ? 68.5 : 65., major ? 1.7 : 1.2,
-             dial.lit && i <= dial.position * 40 ? orange : dim);
+        const bool major = i % 4 == 0;
+        const bool filled = dial.lit && dial.position > 0 && i <= dial.position * 40;
+        const Color lit = major ? amber : orange;
+        const Color dark = major ? sub : RGB(105, 113, 120);
+        mark(i / 40., major ? 60.5 : 62., major ? 69. : 65.5, major ? 1.9 : 1.2,
+             filled ? lit : dark);
     }
-    mark(dial.position, 32., 41., 4.4, orange);
+    mark(dial.position, 31., 41., 4.2, dial.lit ? orange : dim);
 }
 
 wstring khz(int rate) {
@@ -152,11 +155,6 @@ class Face {
         MoveToEx(dc, x, y + yOffset, nullptr);
         LineTo(dc, endX, endY + yOffset);
     }
-    void circle(int x, int y, int r, Color c) {
-        SetDCPenColor(dc, c);
-        SetDCBrushColor(dc, c);
-        Ellipse(dc, x - r, y + yOffset - r, x + r + 1, y + yOffset + r + 1);
-    }
     HFONT typeface(int size, int weight, int family) {
         auto& font = p.paintCache.fonts[{size, weight, family}];
         if (!font) {
@@ -181,30 +179,49 @@ class Face {
         rect(x, y, w, h, ink);
         rect(x + 1, y + 1, w - 2, h - 2, inside);
     }
-    void led(int x, int y, Color c, bool on) {
-        circle(x, y + 1, 5, rim);
-        circle(x, y, 5, ink);
-        circle(x, y, 3, on ? c : RGB(60, 64, 65));
-        if (on)
-            circle(x - 1, y - 1, 1, blend(c, paper, .7));
+    void led(int x, int y, Color c, bool on, Color background = glass) {
+        // Resolve the small lens at output DPI, including the one-pixel bezel.
+        constexpr int size = 12, maxSide = 48;
+        const int n = std::clamp(MulDiv(size, p.dpi, 96), 1, maxSide);
+        DWORD pixels[maxSide * maxSide];
+        const double scale = double(n) / size;
+        auto cover = [scale](double d) { return std::clamp(.5 + d * scale, 0., 1.); };
+        for (int row = 0; row < n; ++row) {
+            const double v = (row + .5) / scale - 6.;
+            for (int col = 0; col < n; ++col) {
+                const double u = (col + .5) / scale - 6.;
+                const double r = std::sqrt(u * u + v * v);
+                Color ring = blend(background, v > 2 ? rim : ink, cover(5.4 - r));
+                ring = blend(ring, RGB(6, 9, 10), cover(4.6 - r));
+                Color lens = on ? blend(c, ink, .32 * (1. - cover(2.4 - r))) : RGB(53, 60, 61);
+                if (on)
+                    lens = blend(lens, paper, .85 * cover(1. - std::sqrt((u + 1) * (u + 1) + (v + 1) * (v + 1))));
+                pixels[row * n + col] = dibColor(blend(ring, lens, cover(3.3 - r)));
+            }
+        }
+        BITMAPINFO info{};
+        auto& h = info.bmiHeader;
+        h.biSize = sizeof(h);
+        h.biWidth = n;
+        h.biHeight = -n;
+        h.biPlanes = 1;
+        h.biBitCount = 32;
+        StretchDIBits(dc, x - 6, y + yOffset - 6, size, size, 0, 0, n, n, pixels, &info,
+                      DIB_RGB_COLORS, SRCCOPY);
     }
     Control control(Action a, int x, int y, int w, int h, int value = 0, bool enabled = true) {
         p.controls.push_back({{x, y + yOffset, x + w, y + yOffset + h}, a, value, enabled});
         return p.controls.back();
     }
-    void key(Action a, int x, int y, int w, int h, const wstring& label, int value = 0, bool active = false,
-             bool enabled = true, int family = 0, int size = 14) {
+    int button(Action a, int x, int y, int w, int h, int value, bool active, bool enabled, bool secondary) {
         auto id = control(a, x, y, w, h, value, enabled);
         p.controls.back().button = true;
-        const bool down = p.pressed == id;
-        const bool shared = a == Action::rate || a == Action::bit || a == Action::output;
-        const bool preference = a == Action::asioBit || a == Action::buffer;
-        const bool secondary = active && ((preference && !enabled) || (shared && p.asioOutput()));
+        const bool down = enabled && p.pressed == id;
         const double t = p.hover == id && enabled ? hoverAmount : 0;
         rect(x, y + 1, w, h, RGB(62, 65, 68));
-        rect(x, y, w, h, p.focus == id ? paper : ink);
+        rect(x, y, w, h, enabled && p.focus == id ? paper : ink);
         if (down)
-            rect(x + 1, y + 1, w - 2, h - 2, RGB(33, 35, 38));
+            gradient(x + 1, y + 1, w - 2, h - 2, RGB(24, 26, 29), RGB(52, 56, 59));
         else if (secondary)
             rect(x + 1, y + 1, w - 2, h - 2, blend(RGB(64, 71, 77), paper, t * .08));
         else if (!enabled)
@@ -215,10 +232,20 @@ class Face {
             gradient(x + 1, y + 1, w - 2, h - 2, blend(top, paper, t * .10), blend(bottom, paper, t * .08));
         }
         Color edge = enabled && !down ? RGB(94, 101, 106) : face;
-        if (active)
+        if (active && !down)
             edge = secondary ? sub : orange;
-        rect(x + 2, y + 1, w - 4, 1, edge);
-        text(x + 2, y + int(down), w - 4, h, label, size,
+        rect(x + 2, y + 1, w - 4, 1, down ? ink : edge);
+        if (down)
+            rect(x + 2, y + h - 2, w - 4, 1, active ? orange : rim);
+        return int(down);
+    }
+    void key(Action a, int x, int y, int w, int h, const wstring& label, int value = 0, bool active = false,
+             bool enabled = true, int family = 0, int size = 14) {
+        const bool shared = a == Action::rate || a == Action::bit || a == Action::output;
+        const bool preference = a == Action::asioBit || a == Action::buffer;
+        const bool secondary = active && ((preference && !enabled) || (shared && p.asioOutput()));
+        const int shift = button(a, x, y, w, h, value, active, enabled, secondary);
+        text(x + 2, y + shift, w - 4, h, label, size,
              secondary ? paper : !enabled ? dim : active ? amber : paper,
              DT_CENTER, active ? 700 : 500, family);
     }
@@ -240,8 +267,11 @@ class Face {
             const bool warm = p.hover == id || p.focus == id || active;
             text(x, 4 + int(p.pressed == id), 40, 40, glyph, 16, warm ? orange : sub, DT_CENTER, 400, 3);
         };
+        const bool switching = p.switchingDevice();
+        const auto caption = switching ? L"正在连接…" : p.selected.id.empty() ?
+                             (p.placement.mini ? L"BravoDeck" : L"选择设备") : p.selected.name.c_str();
         if (p.placement.mini) {
-            text(54, 0, 220, 48, p.selected.id.empty() ? L"BravoDeck" : p.selected.name,
+            text(54, 0, 220, 48, caption,
                  16, paper, DT_LEFT, 600);
             icon(Action::pin, 281, p.placement.pinned ? L"\uE77A" : L"\uE718", p.placement.pinned != 0);
             icon(Action::compact, 323, L"\uE740");
@@ -253,9 +283,9 @@ class Face {
         auto picker = control(Action::select, 188, 8, end - 188, 32);
         well(188, 9, end - 188, 30, glass);
         const bool stalled = p.page == Page::recovery && p.diagnosis.stalled;
-        led(203, 24, stalled ? amber : green,
-            p.page == Page::recovery ? (p.diagnosis.ready || stalled) : p.audio.active());
-        text(216, 9, end - 250, 30, p.selected.id.empty() ? L"选择设备" : p.selected.name, 14,
+        const bool connected = p.page == Page::recovery ? p.diagnosis.ready : p.audio.active() || p.asioOutput();
+        led(203, 24, stalled || switching ? amber : green, connected || stalled || switching);
+        text(216, 9, end - 250, 30, caption, 14,
              p.hover == picker || p.focus == picker ? amber : paper);
         stroke(end - 23, 22, end - 18, 27, sub);
         stroke(end - 18, 27, end - 12, 21, sub);
@@ -337,7 +367,7 @@ class Face {
             streamDetails(moving ? p.flip.stream : p.asio.stream);
         else if (moving || p.showMeter())
             meters();
-        else
+        else if (!p.switchingDevice())
             text(x, y, w, h, L"电平不可用", 13, sub, DT_CENTER);
 
         int top = y, bottom = y + h;
@@ -378,7 +408,8 @@ class Face {
         const bool showHz = rate > 0 && (rate < 1000 || rate > 999900 || rate % 100 != 0);
         const bool connected = direct || p.audio.active();
         const int statusX = metered ? 202 : 252;
-        led(45, 91, green, connected);
+        const bool switching = p.switchingDevice();
+        led(45, 91, switching ? amber : green, connected || switching, RGB(23, 27, 26));
         wstring status;
         if (direct) {
             auto heading = [&](int x, int w, const wstring& label, Color color, int weight) {
@@ -398,7 +429,7 @@ class Face {
             }
         } else {
             text(58, 78, 160, 25, L"Windows 共享", 14, paper, DT_LEFT, 700);
-            status = !connected ? L"未连接" : p.input ? L"输入" : L"输出";
+            status = switching ? L"" : !connected ? L"未连接" : p.input ? L"输入" : L"输出";
         }
         // Preserve the exact rate in the header if it cannot fit the fixed xxx.x kHz scale.
         if (showHz)
@@ -423,14 +454,14 @@ class Face {
             text(43 + i * 62, 209, 32, 18, scale[i], 12, sub, DT_CENTER, 400, 1);
     }
     void dial() {
-        auto id = control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
         constexpr int x = 482, y = 141;
         int left = x - dialSide / 2, top = y + yOffset - dialSide / 2;
         POINT bounds[]{{left, top}, {left + dialSide, top + dialSide}};
         if (LPtoDP(dc, bounds, 2)) {
             int w = bounds[1].x - bounds[0].x, h = bounds[1].y - bounds[0].y;
             bool lit = p.audio.adjustable() && !p.audio.muted;
-            bool highlighted = p.focus == id || p.hover == id;
+            bool highlighted = p.focus.action == Action::knob || p.hover.action == Action::knob ||
+                               p.pressed.action == Action::knob;
             auto& bitmap = p.dialBitmap;
             if (w != bitmap.width || h != bitmap.height || p.knob != bitmap.position ||
                 lit != bitmap.lit || highlighted != bitmap.highlighted) {
@@ -453,13 +484,14 @@ class Face {
         auto amount = std::to_wstring(int(p.audio.gain * 100 + .5f));
         text(x - 32, y - 25, 64, 34, p.audio.adjustable() ? amount : L"—", 28, paper, DT_CENTER, 600, 1);
         text(x - 28, y + 2, 56, 18, L"系统音量", 12, sub, DT_CENTER);
-        key(Action::mute, 412, 215, 67, 30, p.audio.muted ? L"已静音" : L"静音", 0, p.audio.muted,
-            p.audio.adjustable(), 0, 13);
-        key(Action::levels, 487, 215, 68, 30, L"声道", 0, false, p.audio.channels >= 2, 0, 13);
     }
     void mixer() {
         display();
+        control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
         dial();
+        key(Action::mute, 412, 215, 67, 30, p.audio.muted ? L"已静音" : L"静音", 0, p.audio.muted,
+            p.audio.adjustable(), 0, 13);
+        key(Action::levels, 487, 215, 68, 30, L"声道", 0, false, p.audio.channels >= 2, 0, 13);
         rect(20, 262, 536, 1, ink);
         rect(20, 263, 536, 1, rim);
         rect(285, 282, 1, 187, ink);
@@ -504,19 +536,29 @@ class Face {
                 ms == p.asio.delay, canEdit, 1, 15);
         }
     }
+    void settingSwitch(Action a, int x, PCWSTR label, bool on, bool enabled) {
+        const int y = 110 + button(a, x, 110, 256, 38, 0, on, enabled, false);
+        text(x + 14, y, 180, 38, label, 14, !enabled ? dim : on ? amber : paper, DT_LEFT, 600);
+        well(x + 197, y + 9, 47, 20, glass);
+        led(x + 209, y + 19, green, on);
+        text(x + 218, y + 1, 22, 36, on ? L"开" : L"关", 12, on ? green : sub, DT_CENTER);
+    }
     void settingsPage() {
         section(24, 77, 526, L"启动与恢复");
-        key(Action::startup, 24, 110, 255, 38, p.startup ? L"开机启动     开" : L"开机启动     关", 0,
-            p.startup);
-        key(Action::automatic, 294, 110, 257, 38,
-            p.automatic ? L"登录或唤醒后自动恢复     开" : L"登录或唤醒后自动恢复     关", 0, p.automatic,
-            !p.selected.id.empty() || p.automatic);
+        settingSwitch(Action::startup, 24, L"开机启动", p.startup, true);
+        settingSwitch(Action::automatic, 295, L"登录或唤醒后自动恢复", p.automatic,
+                      !p.selected.id.empty() || p.automatic);
         section(24, 171, 526, L"ASIO 预设", L"位深  /  缓冲");
         for (int i = 0; i < int(std::size(presets)); ++i) {
             const auto [name, bits, delay] = presets[i];
-            const auto label = wstring(name) + L"   " + std::to_wstring(bits) + L" · " + std::to_wstring(delay) + L" ms";
-            key(Action::preset, 24 + i * 179, 205, 169, 38, label, i,
-                p.asio.bits == bits && p.asio.delay == delay, p.asio.allows(bits), 0, 13);
+            const int x = 24 + i * 179;
+            const bool current = p.asio.bits == bits && p.asio.delay == delay;
+            const bool enabled = p.asio.allows(bits);
+            const int y = 205 + button(Action::preset, x, 205, 169, 38, i, current, enabled, current && !enabled);
+            const auto values = std::to_wstring(bits) + L" / " + std::to_wstring(delay) + L" ms";
+            const Color label = !enabled ? current ? paper : dim : current ? amber : paper;
+            text(x + 12, y, 55, 38, name, 14, label, DT_LEFT, 600);
+            text(x + 68, y, 90, 38, values, 14, current ? label : enabled ? sub : dim, DT_RIGHT, 500, 1);
         }
         section(24, 267, 526, L"驱动与诊断", L"BravoDeck  " APP_VERSION);
         well(24, 298, 527, 98, glass);
@@ -532,6 +574,31 @@ class Face {
         key(Action::offline, 203, 415, 169, 38, L"本地 ZIP / MSI", 0, false, !p.process);
         key(Action::vendor, 382, 415, 169, 38, L"Fosi 支持页");
     }
+    void deviceRow(int index) {
+        const auto& item = p.hardware[index];
+        const bool current = sameDevice(p.selected.id, item.id);
+        const int top = 122 + 55 * (index - p.listOffset);
+        const int y = top + button(Action::device, 24, top, 527, 44, index, current, !p.process, false);
+        const bool duplicate = std::any_of(p.hardware.begin(), p.hardware.end(), [&](const Device& other) {
+            return &other != &item && other.name == item.name;
+        });
+        if (current)
+            rect(26, y + 9, 3, 26, orange);
+        text(40, y, duplicate ? 222 : 365, 44, item.name, 15,
+             p.process ? dim : current ? amber : paper, DT_LEFT, 600);
+        if (duplicate) {
+            auto instance = item.id.substr(item.id.find_last_of(L'\\') + 1);
+            if (instance.size() > 16)
+                instance = L"…" + instance.substr(instance.size() - 15);
+            text(266, y, 135, 44, instance, 13, sub, DT_RIGHT, 400, 1);
+        }
+        const bool issue = item.statusKnown && !item.ready();
+        const auto state = !item.statusKnown ? L"未知" : item.ready() ? L"已启动" :
+                           item.problem ? L"错误 " + std::to_wstring(item.problem) : L"未启动";
+        well(416, y + 9, 121, 26, glass);
+        led(430, y + 22, issue ? amber : green, item.statusKnown);
+        text(445, y, 80, 44, state, 13, issue ? amber : sub, DT_RIGHT);
+    }
     void subpage() {
         if (p.page == Page::settings) {
             settingsPage();
@@ -543,12 +610,8 @@ class Face {
                 text(24, 132, 528, 42, L"等待连接 BRAVO-HD 设备", 16, sub, DT_CENTER);
                 key(Action::options, 165, 207, 246, 42, L"驱动与诊断", 1);
             }
-            for (int i = p.listOffset; i < int(p.hardware.size()) && i < p.listOffset + 6; ++i) {
-                const auto& item = p.hardware[i];
-                key(Action::device, 24, 122 + 55 * (i - p.listOffset), 527, 44,
-                    item.name + L"    ·    " + item.id.substr(item.id.find_last_of(L'\\') + 1), i,
-                    sameDevice(p.selected.id, item.id), !p.process);
-            }
+            for (int i = p.listOffset; i < int(p.hardware.size()) && i < p.listOffset + 6; ++i)
+                deviceRow(i);
             return;
         }
         if (p.page == Page::levels) {
@@ -558,10 +621,17 @@ class Face {
                 auto val = p.audio.levels[i];
                 text(27, y, 42, 32, i ? L"R" : L"L", 18, amber, DT_CENTER, 700, 1);
                 auto id = control(i ? Action::right : Action::left, 75, y, 390, 34, 0, p.audio.channels >= 2);
+                for (int tick = 0; tick <= 20; ++tick) {
+                    const int mark = 77 + MulDiv(tick, 384, 20);
+                    const bool major = tick % 5 == 0;
+                    rect(mark, y - 4, 1, major ? 9 : 5, major ? sub : dim);
+                }
                 well(75, y + 12, 389, 10, ink);
                 rect(77, y + 14, int(384 * val), 5, orange);
                 int x = 77 + int(384 * val);
-                gradient(x - 6, y + 3, 13, 28, p.focus == id ? orange : paper, dim);
+                const bool hot = p.focus == id || p.hover == id || p.pressed == id;
+                rect(x - 8, y + 2, 17, 31, ink);
+                gradient(x - 7, y + 3, 15, 28, hot ? amber : paper, hot ? orange : dim);
                 rect(x, y + 5, 1, 23, ink);
                 text(471, y, 78, 32, std::to_wstring(int(val * 100 + .5f)) + L"%", 16, paper, DT_CENTER, 500,
                      1);
@@ -779,12 +849,15 @@ class Face {
     Face(Panel& owner, HDC target) : p(owner), dc(target) {
         hoverAmount = p.reducedMotion ? 1. : p.motion.highlight(GetTickCount64());
     }
-    enum class Part { full, meters, strip, score };
+    enum class Part { full, meters, strip, score, knob };
     void draw(Part part = Part::full) {
         SetBkMode(dc, TRANSPARENT);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
         switch (part) {
+        case Part::knob:
+            rect(dialArea.left, dialArea.top, dialArea.right - dialArea.left, dialArea.bottom - dialArea.top, face);
+            return dial();
         case Part::meters: return meters();
         case Part::strip: return strip();
         case Part::score: return scoreDisplay();
@@ -841,7 +914,7 @@ class Face {
                     rect(318, 507, 1, 14, rim);
                     text(321, 498, 126, 32, L"机身音量同步不可用", 12, sub, DT_CENTER);
                 }
-            } else if (main) {
+            } else if (main && !p.switchingDevice()) {
                 text(133, 498, 306, 32, L"未检测到活动设备", 13, sub, DT_CENTER);
             }
         } else {
@@ -884,6 +957,8 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
     const bool mixer = p.page == Page::mixer;
     const bool barsOnly = mixer && EqualRect(&dirty, &bars) && !p.flip.moving() && p.showMeter();
     const bool stripOnly = mixer && EqualRect(&dirty, &strip);
+    const auto dial = scaled(dialArea, p.dpi);
+    const bool dialOnly = mixer && !p.placement.mini && EqualRect(&dirty, &dial);
     const auto score = scaled(scoreArea, p.dpi);
     const bool scoreOnly = p.page == Page::recovery && p.tab == DiagnosticTab::listen &&
                            !p.diagnosis.time.empty() && p.test && EqualRect(&dirty, &score);
@@ -905,7 +980,7 @@ void paint(Panel& p, HDC output, const RECT& dirty) {
     SetWindowExtEx(dc, p.placement.w(), p.placement.h(), nullptr);
     SetViewportExtEx(dc, size.right, size.bottom, nullptr);
     SetViewportOrgEx(dc, -dirty.left, -dirty.top, nullptr);
-    Face(p, dc).draw(barsOnly ? Face::Part::meters : stripOnly ? Face::Part::strip :
+    Face(p, dc).draw(dialOnly ? Face::Part::knob : barsOnly ? Face::Part::meters : stripOnly ? Face::Part::strip :
                      scoreOnly ? Face::Part::score : Face::Part::full);
     SetMapMode(dc, MM_TEXT);
     SetViewportOrgEx(dc, 0, 0, nullptr);
