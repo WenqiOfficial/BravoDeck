@@ -2,9 +2,19 @@
 
 以 SK02 为首个验证设备，维护一个按需工作的 Windows 控制面板。播放由播放器和原厂驱动负责。面板核对参数、解释故障和辅助恢复，不常驻采集音频。
 
-## v0.6.0 页面过渡与自动更新 · 本地候选版
+## v0.6.0 多设备支持 · 计划中
 
-从 v0.5.0 建立 `release/v0.6.0`。本轮先补齐页面返回和新版下载流程。多设备验证保留原验收条件，具体版本待定。
+优先验证两台同名设备同时连接、离线重连和不同驱动版本。沿用现有面板组件，保持托盘按需工作的方式。
+
+| 目标 | 验收条件 |
+| --- | --- |
+| 设备选择 | 区分同名设备。拔出选中设备后，写入和恢复操作不转向另一台。重新连接时核对实例和端点。 |
+| 功能可用性 | 按每台设备实测能力显示输入、峰值和可写参数。无法确认 ASIO 流归属时只显示全局状态。 |
+| 兼容性与资源 | 区分模拟测试和真机记录。检查四档缩放、重复切换及空闲占用，沿用托盘 2 MiB、托盘加面板 8 MiB 的私有提交目标。 |
+
+## v0.5.1 页面过渡与自动更新
+
+基于 v0.5.0 的增量更新。[v0.5.1 发行说明与下载](https://github.com/WenqiOfficial/BravoDeck/releases/tag/v0.5.1)
 
 | 目标 | 验收条件 |
 | --- | --- |
@@ -97,8 +107,8 @@
 | 0.4 | Mini Deck 与托盘 | 复用面板进程、数码管和翻板，支持双击展开、[置顶](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)、贴边和跨屏恢复位置。[托盘菜单](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)按需读格式和预设，悬停信息注明缓存状态，托盘不常驻 Core Audio。原型先比较迷你模式与完整面板开销。 |
 | 0.4 | 视觉与动画 | 打磨数码管暗段、旋钮刻度、按压、状态灯、设备切换和二级页面。按实际连接状态反馈，尊重关闭动画设置。按[每显示器 DPI](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows)检查 100%、125%、150%、200% 的绘制和命中。 |
 | 0.5 | 场景、快捷键、配置 | 预设支持命名、按项应用和导入预览。[格式探测](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-isformatsupported)不能保证共享格式写入成功，先验证再回读，部分失败逐项说明。ASIO 偏好由宿主共享，忙时不写。[快捷键](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)默认关闭，冲突时可改。 |
-| 0.6 | 页面过渡与软件更新 | 补齐返回动画，沿用现有设置控件。按需检查正式版，自动下载由用户开启，安装由用户确认。 |
-| 待定 | 多设备 | 先实测两台同名设备、离线重连和不同驱动版本。按能力显示输入、峰值和写入支持。原厂状态区没有实例 ID，多台设备时不把 ASIO 流归给某一台。INF 条目不能代替真机证据。 |
+| 0.5.1 | 页面过渡与软件更新 | 补齐返回动画，沿用现有设置控件。按需检查正式版，自动下载由用户开启，安装由用户确认。 |
+| 0.6 | 多设备 | 先实测两台同名设备、离线重连和不同驱动版本。按能力显示输入、峰值和写入支持。原厂状态区没有实例 ID，多台设备时不把 ASIO 流归给某一台。INF 条目不能代替真机证据。 |
 | 1.0 前 | 安装与更新 | 使用[最新正式版](https://github.com/WenqiOfficial/BravoDeck/releases/latest)及[发布接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)核对版本与文件。[隔离安装验证](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)覆盖两种安装范围、修复、降级、文件占用与卸载。发布者签名、失败回滚与无人值守安装仍待评估。 |
 
 ## 性能口径

@@ -29,7 +29,7 @@
 - ASIO 直出绕过 Windows 软件峰值表。面板通过 `IAudioMeterInformation::QueryHardwareSupport` 判断端点是否支持硬件电平。SK02 直出期间显示实际缓冲信息，其他具备硬件峰值表的型号仍需真机验证。[Windows 峰值表接口](https://learn.microsoft.com/windows/win32/api/endpointvolume/nn-endpointvolume-iaudiometerinformation)
 - 自动检测依据即插即用状态和活动端点。端点正常但模拟输出无声时，请使用手动恢复。USB 端口重置会同时重新枚举同一复合设备的其他接口。
 
-## 0.6.0 页面和更新验证范围
+## 0.5.1 页面和更新验证范围
 
 - SK02 只读输出为 192 kHz、32 bit。100%、125%、150%、200% 缩放下核对返回、Esc、快速反向、关闭系统动画、诊断和场景局部切换。返回静止后与主面板基准逐像素一致。
 - 候选程序通过 `--query-release` 读到 GitHub 最新正式版 v0.5.0，与发布记录一致。更新页使用这次查询结果，设备为模拟数据。四档缩放下检查了开关、普通按键和返回操作，另用模拟结果覆盖同版、新版、失败重试、按下期间状态切换和局部过渡。
