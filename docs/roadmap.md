@@ -2,6 +2,16 @@
 
 以 SK02 为首个验证设备，维护一个按需工作的 Windows 控制面板。播放由播放器和原厂驱动负责。面板核对参数、解释故障和辅助恢复，不常驻采集音频。
 
+## v0.6.0 页面过渡与新版本提醒 · 开发中
+
+从 v0.5.0 建立 `release/v0.6.0`。优先补齐页面返回和新版本提醒。多设备验证顺延至 0.7，保留原验收条件。
+
+| 目标 | 验收条件 |
+| --- | --- |
+| 过渡 | 返回、Esc、重复点击入口、选择设备、诊断标签和分步确认均有明确的切换反馈。快速打断时不闪回，主面板读数、命中区域和最终帧保持一致。遵循 Windows 动画开关，静止后停止绘制。 |
+| 检查更新 | 可手动检查，自动检查默认关闭。可用新版显示版本号，只有用户确认才打开本项目正式发布页。无自动安装、下载缓存和旧包残留，不扫描或删除下载目录。 |
+| 资源与验证 | 复核四档缩放、离线与异常版本、重复切换和后台资源。托盘与含面板私有提交目标为 2 MiB 与 8 MiB。不改变真实音频、安装状态或正式发行文件。 |
+
 ## v0.5.0 场景、快捷键与配置
 
 从 v0.4.1 创建 `release/v0.5.0`。保留原有三个 ASIO 快速预设，新增三个可命名场景位，支持在同一块面板上对照、选择和应用。优先保证播放安全，不把系统音量、默认设备、机身状态或恢复操作写入场景。
@@ -85,7 +95,7 @@
 | 0.4 | Mini Deck 与托盘 | 复用面板进程、数码管和翻板，支持双击展开、[置顶](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)、贴边和跨屏恢复位置。[托盘菜单](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area)按需读格式和预设，悬停信息注明缓存状态，托盘不常驻 Core Audio。原型先比较迷你模式与完整面板开销。 |
 | 0.4 | 视觉与动画 | 打磨数码管暗段、旋钮刻度、按压、状态灯、设备切换和二级页面。按实际连接状态反馈，尊重关闭动画设置。按[每显示器 DPI](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows)检查 100%、125%、150%、200% 的绘制和命中。 |
 | 0.5 | 场景、快捷键、配置 | 预设支持命名、按项应用和导入预览。[格式探测](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-isformatsupported)不能保证共享格式写入成功，先验证再回读，部分失败逐项说明。ASIO 偏好由宿主共享，忙时不写。[快捷键](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)默认关闭，冲突时可改。 |
-| 0.6 | 多设备 | 先实测两台同名设备、离线重连和不同驱动版本。按能力显示输入、峰值和写入支持。原厂状态区没有实例 ID，多台设备时不把 ASIO 流归给某一台。INF 条目不能代替真机证据。 |
+| 0.7 | 多设备 | 先实测两台同名设备、离线重连和不同驱动版本。按能力显示输入、峰值和写入支持。原厂状态区没有实例 ID，多台设备时不把 ASIO 流归给某一台。INF 条目不能代替真机证据。 |
 | 1.0 前 | 安装与更新 | 用户主动打开[最新正式版](https://github.com/WenqiOfficial/BravoDeck/releases/latest)，需要比较版本时按需调用[发布接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。[隔离安装验证](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)覆盖两种安装范围、修复、降级、文件占用与卸载。有可信签名与回滚保障后再评估自动执行更新。 |
 
 ## 性能口径
