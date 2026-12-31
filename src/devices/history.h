@@ -24,4 +24,5 @@ bool clearHistory();
 constexpr int skippedRecovery = 0x20000001;
 constexpr int historyWriteFailed = 0x20000002;
 constexpr int recoveryAndHistoryFailed = 0x20000003;
+constexpr int unverifiedAndHistoryFailed = 0x20000006;
 } // namespace deck

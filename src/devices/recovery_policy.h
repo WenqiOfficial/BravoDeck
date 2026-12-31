@@ -11,7 +11,9 @@ inline bool outputReady(const Device& device, OutputState output) {
 inline int checkedRecoveryResult(const OutputCheck& output) {
     if (output.state != OutputState::active)
         return ERROR_NOT_READY;
-    return output.progress.state == PlaybackState::stalled ? playbackStalled : ERROR_SUCCESS;
+    if (output.progress.state == PlaybackState::advancing)
+        return ERROR_SUCCESS;
+    return output.progress.state == PlaybackState::stalled ? playbackStalled : playbackUnverified;
 }
 
 inline bool sameStalledOutput(const OutputCheck& first, const OutputCheck& second) {

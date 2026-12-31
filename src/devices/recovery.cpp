@@ -246,8 +246,11 @@ int checkAfterResume() {
     CloseHandle(job);
     if (code == skippedRecovery)
         return ERROR_SUCCESS;
-    if (code != ERROR_BUSY && !recordRecovery(RecoveryMode::automatic, code))
+    if (code != ERROR_BUSY && !recordRecovery(RecoveryMode::automatic, code)) {
+        if (code == playbackUnverified)
+            return unverifiedAndHistoryFailed;
         return code == ERROR_SUCCESS ? historyWriteFailed : recoveryAndHistoryFailed;
+    }
     return int(code);
 }
 } // namespace deck

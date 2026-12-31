@@ -128,8 +128,9 @@ Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, c
     d.time = clock;
     d.output = std::move(output);
     auto& out = d.output;
-    // A change of ASIO ownership invalidates the preceding shared-mode observation.
-    if (asio.state != 0 || !outputReady(device, out.state))
+    d.asioState = asio.state;
+    // A change of ownership invalidates the preceding shared-mode observation.
+    if (!outputReady(device, out.state) || !canCheckPlayback(out, asio.state))
         out.progress = {};
     d.stalled = out.progress.state == PlaybackState::stalled;
     d.ready = outputReady(device, out.state) && !d.stalled;
@@ -188,5 +189,92 @@ wstring Diagnosis::text() const {
     for (const auto& line : report)
         result += wstring(line.label) + L"    " + line.value + L"\r\n";
     return result;
+}
+namespace {
+RecoveryReading reading(const Device& device, const Diagnosis& d) {
+    RecoveryReading r;
+    if (d.time.empty())
+        return r;
+    r.time = d.time;
+    const auto& out = d.output;
+    if (!outputReady(device, out.state)) {
+        r.connection = device.id.empty() ? L"已断开" :
+                       !device.statusKnown || out.state == OutputState::unknown ? L"未知" : L"未就绪";
+        return r;
+    }
+    r.connection = L"已连接";
+    r.format = d.format;
+    r.progress = out.progress.state;
+    switch (r.progress) {
+    case PlaybackState::advancing: r.clock = L"正常"; break;
+    case PlaybackState::stalled: r.clock = L"停滞"; break;
+    case PlaybackState::busy: r.clock = L"独占中"; break;
+    default:
+        r.clock = d.asioState > 0 ? L"ASIO 占用" :
+                  out.sessions.recording == Activity::playing ? L"录音中" : L"未确认";
+    }
+    return r;
+}
+} // namespace
+
+void RecoveryReview::begin(const Device& device, RecoveryMode operation, const Diagnosis& d) {
+    *this = {};
+    if (device.id.empty())
+        return;
+    target = device.id;
+    mode = operation;
+    stage = ReviewStage::reconnecting;
+    before = reading(device, d);
+    headline = L"正在重新连接…";
+}
+
+bool RecoveryReview::check(const wstring& selection, DWORD result) {
+    if (stage != ReviewStage::reconnecting && stage != ReviewStage::done)
+        return false;
+    if (!sameDevice(target, selection) ||
+        (result != ERROR_SUCCESS && result != playbackStalled && result != playbackUnverified)) {
+        *this = {};
+        return false;
+    }
+    stage = ReviewStage::checking;
+    after = {};
+    headline = L"正在复查播放时钟…";
+    advice = nullptr;
+    return true;
+}
+
+void RecoveryReview::finish(const wstring& selection, const Device& device, const Diagnosis& d) {
+    if (stage != ReviewStage::checking)
+        return;
+    if (!sameDevice(target, selection) || (!device.id.empty() && !sameDevice(target, device.id))) {
+        *this = {};
+        return;
+    }
+    stage = ReviewStage::done;
+    after = reading(device, d);
+    const auto& out = d.output;
+    if (d.time.empty()) {
+        headline = L"复查未完成";
+        advice = L"请稍后重新检查。";
+    } else if (!outputReady(device, out.state)) {
+        headline = device.id.empty() ? L"所选设备已断开" : L"输出尚未就绪";
+        advice = L"请检查设备连接，待设备就绪后重新检查。";
+    } else if (after.progress == PlaybackState::advancing) {
+        headline = before.progress == PlaybackState::stalled ? L"播放时钟已恢复" : L"播放时钟正常";
+        advice = d.volumeBlocked ? L"Windows 输出已静音或音量为零，请检查系统音量。" :
+                 out.multimedia == Route::other ? L"请确认播放器已选择此设备。" :
+                 L"请继续播放，确认声音是否正常。";
+    } else if (after.progress == PlaybackState::stalled) {
+        headline = before.progress == PlaybackState::stalled ? L"播放时钟仍停滞" : L"播放时钟停滞";
+        advice = mode == RecoveryMode::restart && device.isSk02() ?
+                 L"请停止播放和录音，调低耳放音量，再手动重置 USB 端口。" :
+                 L"请检查 USB 接线和接口，再重新检查。";
+    } else {
+        headline = L"已连接，时钟待确认";
+        advice = d.asioState > 0 ? L"请关闭使用 ASIO 的应用后重新检查。" :
+                 out.sessions.recording == Activity::playing ? L"请停止录音后重新检查。" :
+                 after.progress == PlaybackState::busy ? L"请关闭独占设备的应用后重新检查。" :
+                 L"请稍后重新检查。";
+    }
 }
 } // namespace deck

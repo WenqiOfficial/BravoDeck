@@ -198,6 +198,7 @@ void Panel::scan(const wstring& device) {
         pending.reset();
         verifyProgress = false;
         diagnosis = {};
+        finishReview();
         retryScan();
         notify(L"无法启动设备扫描", true);
     }
@@ -224,6 +225,7 @@ void Panel::finishScan() {
     verifyProgress = false;
     if (FAILED(result->result)) {
         diagnosis = {};
+        finishReview();
         retryScan();
         notify(L"音频服务初始化失败", true);
         return;
@@ -276,6 +278,7 @@ void Panel::finishScan() {
                      diagnosis.output.endpointId != result->check->endpointId))
             cancelTest();
         diagnosis = diagnose(selected, std::move(*result->check), asio, version, offline());
+        finishReview();
     }
     lastRefresh = GetTickCount64();
     startup = autoStart();
@@ -291,6 +294,20 @@ void Panel::finishScan() {
     }
     resetMeter(sameEndpoint && meterFailed);
     InvalidateRect(window, nullptr, FALSE);
+}
+
+void Panel::finishReview() {
+    if (review.stage != ReviewStage::checking)
+        return;
+    const bool visible = page == Page::recovery && tab == DiagnosticTab::history;
+    if (visible)
+        transition(false, 110);
+    review.finish(selection.id, selected, diagnosis);
+    if (visible) {
+        controls.clear();
+        hover = pressed = focus = {};
+        animate();
+    }
 }
 
 void Panel::stopMotion() {
@@ -388,6 +405,7 @@ void Panel::change(Page target) {
     verifyProgress = target == Page::recovery;
     confirmation = Action::none;
     diagnosis = {};
+    review = {};
     page = target;
     controls.clear();
     hover = pressed = focus = {};
@@ -507,10 +525,11 @@ void Panel::finishTest() {
 }
 
 void Panel::confirmAction() {
-    if (page != Page::recovery || tab != DiagnosticTab::history || process || test || pending || switchingDevice())
+    if (page != Page::recovery || tab != DiagnosticTab::history || review.stage != ReviewStage::none ||
+        process || test || pending || switchingDevice())
         return;
     const auto action = confirmation;
-    transition(true, 315);
+    transition(true, action == Action::clearHistory ? 315 : 110);
     confirmation = Action::none;
     controls.clear();
     focus = hover = {};
@@ -523,13 +542,22 @@ void Panel::confirmAction() {
     if (selected.id.empty() || (action != Action::restart && action != Action::cycle))
         return;
     const bool cycle = action == Action::cycle;
+    RecoveryReview started;
+    started.begin(selected, cycle ? RecoveryMode::cycle : RecoveryMode::restart, diagnosis);
     auto args = wstring(cycle ? L"--cycle \"" : L"--restart \"") + selected.id + L"\"";
     process = launch(args, true, window);
     if (process) {
         job = cycle ? Job::cycle : Job::restart;
+        if (page == Page::recovery && sameDevice(selection.id, started.target))
+            review = std::move(started);
         jobStarted = GetTickCount64();
         SetTimer(window, processTimer, 350, nullptr);
-        notify(L"正在等待声卡重新连接…");
+        if (review.stage == ReviewStage::none || tab != DiagnosticTab::history)
+            notify(L"正在等待声卡重新连接…");
+        else {
+            message.clear();
+            error = false;
+        }
     } else {
         bool cancelled = GetLastError() == ERROR_CANCELLED;
         notify(cancelled ? L"已取消" : L"无法启动设备恢复", !cancelled);
@@ -681,8 +709,25 @@ void Panel::command(Control c) {
     case Action::diagnosticTab:
         diagnosePage(static_cast<DiagnosticTab>(v));
         break;
+    case Action::recoveryOptions:
+        if (page == Page::recovery && tab == DiagnosticTab::history && review.stage == ReviewStage::done) {
+            transition(true, 110);
+            review = {};
+            controls.clear();
+            focus = hover = pressed = {};
+        }
+        break;
     case Action::refreshCheck:
         if (page == Page::recovery && !pending && !test && !process) {
+            if (tab == DiagnosticTab::history) {
+                if (review.stage != ReviewStage::done)
+                    break;
+                transition(false, 110);
+                controls.clear();
+                focus = hover = pressed = {};
+                if (!review.check(selection.id))
+                    break;
+            }
             confirmation = Action::none;
             verifyProgress = true;
             scan();
@@ -705,7 +750,8 @@ void Panel::command(Control c) {
     case Action::restart:
     case Action::cycle:
     case Action::clearHistory:
-        if (page == Page::recovery && tab == DiagnosticTab::history && !process && !test && !pending && !switchingDevice()) {
+        if (page == Page::recovery && tab == DiagnosticTab::history && review.stage == ReviewStage::none &&
+            !process && !test && !pending && !switchingDevice()) {
             transition(false, 315);
             confirmation = a;
             controls.clear();
@@ -823,8 +869,23 @@ void Panel::pollJob() {
         DestroyWindow(window);
         return;
     }
-    if (!code)
+    const bool showReview = page == Page::recovery && tab == DiagnosticTab::history &&
+                            review.stage == ReviewStage::reconnecting;
+    if (showReview)
+        transition(false, 110);
+    const bool checking = review.stage == ReviewStage::reconnecting && review.check(selection.id, code);
+    if (showReview) {
+        controls.clear();
+        focus = hover = pressed = {};
+        animate();
+    }
+    if (showReview && checking) {
+        message.clear();
+        error = false;
+    } else if (!code)
         notify(job == Job::install ? L"安装完成" : L"输出设备已就绪");
+    else if (code == playbackUnverified && job != Job::install)
+        notify(L"设备已连接，播放时钟待复查");
     else if (code == ERROR_CANCELLED || code == 1602)
         notify(L"已取消");
     else if (code == playbackStalled && job != Job::install)
@@ -833,6 +894,8 @@ void Panel::pollJob() {
     else if (code == ERROR_SUCCESS_REBOOT_REQUIRED) {
         if (job == Job::restart)
             notify(L"需重启 Windows（3010），也可停止播放后重置 USB", true);
+        else if (job == Job::cycle)
+            notify(L"需重启 Windows 才能完成设备恢复（3010）", true);
         else
             notify(L"请重启 Windows 完成操作");
     } else if (job == Job::install && code == 13)
@@ -850,7 +913,7 @@ void Panel::pollJob() {
     else
         notify(L"设备尚未恢复，请检查 USB 连接" + codeText(code), true);
     if (!saved)
-        notify(message + L" · 记录未保存", true);
+        notify(message.empty() ? L"恢复记录未保存" : message + L" · 记录未保存", true);
     verifyProgress = page == Page::recovery && job != Job::install;
     job = Job::none;
     scan();
@@ -1279,6 +1342,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 sceneAction(Action::cancelScene);
             else if (confirmation != Action::none)
                 command({{}, Action::cancelConfirm, 0, true});
+            else if (page == Page::recovery && tab == DiagnosticTab::history && review.stage == ReviewStage::done)
+                command({{}, Action::recoveryOptions, 0, true});
             else if (page == Page::mixer)
                 SendMessageW(window, WM_CLOSE, 0, 0);
             else
