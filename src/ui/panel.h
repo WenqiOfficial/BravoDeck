@@ -7,6 +7,7 @@
 #include "drivers/bravo.h"
 #include "placement.h"
 #include "motion.h"
+#include "meter.h"
 #include "app/shortcuts.h"
 #include "app/update.h"
 #include <chrono>
@@ -130,6 +131,8 @@ struct DeviceScan;
 struct PaintCache {
     HDC dc{};
     HBITMAP strip{};
+    std::uint64_t lights[2]{};
+    bool barsValid{};
     HBITMAP outgoing{};
     RECT body{};
     void dropFrame();
@@ -203,8 +206,8 @@ struct Panel {
     float startGain{};
     MeterFlip flip;
     bool meterFailed{};
-    float meter[2]{}, peak[2]{};
-    ULONGLONG hold[2]{};
+    PeakMeter meter;
+    UINT meterInterval{};
     float knob{};
     DialBitmap dialBitmap;
     PaintCache paintCache;
@@ -246,6 +249,7 @@ struct Panel {
     bool asioOutput() const;
     bool showMeter() const { return !switchingDevice() && !meterFailed && audio.metered(asioOutput()); }
     void resetMeter(bool failed = false);
+    void setMeterInterval(UINT ms);
     void tickMeter();
     void pollJob();
     void gain(float value, int channel = -1);

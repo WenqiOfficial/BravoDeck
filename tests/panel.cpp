@@ -1,14 +1,71 @@
 #include "app/tray.h"
+#include "ui/meter.h"
 #include "ui/motion.h"
 #include "ui/placement.h"
 #include <cstdio>
+#include <limits>
 
 using namespace deck;
 #define CHECK(condition) do { if (!(condition)) { \
     std::fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); return 1; \
 } } while (false)
 
+static int checkMeter() {
+    using namespace std::chrono_literals;
+    using Time = PeakMeter::Clock::time_point;
+    constexpr auto t = Time{} + 10s;
+    constexpr auto lit = [](int n) { return (1ULL << n) - 1; };
+    constexpr auto dot = [](int n) { return 1ULL << (n - 1); };
+    PeakMeter m;
+    CHECK(!m.update(.001f, -1.f, t) && m.interval() == PeakMeter::idleMs);
+    CHECK(!m.update(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), t));
+    CHECK(m.update(.1f, .01f, t) && m.lights(0) == lit(30) && m.lights(1) == lit(15));
+    CHECK(!m.update(.1f, .01f, t + 10ms));
+    CHECK(m.update(1.2f, .01f, t + 20ms) && m.lights(0) == lit(45) && m.lights(1) == lit(15));
+    CHECK(m.interval() == PeakMeter::activeMs);
+
+    // At equal elapsed times neither missed timer messages nor irregular polls
+    // should change the result. Only the part after the hold deadline decays.
+    m = {};
+    CHECK(m.update(1.f, 0.f, t));
+    CHECK(!m.update(0.f, 0.f, t + 20ms)); // The dot still occupies the top segment.
+    m.update(0.f, 0.f, t + 400ms);
+    CHECK(m.lights(0) == (lit(23) | dot(45)) && !m.lights(1));
+    m.update(0.f, 0.f, t + 750ms);
+    CHECK(m.lights(0) == (lit(3) | dot(45)));
+    m.update(0.f, 0.f, t + 800ms);
+    CHECK(m.lights(0) == dot(44) && m.interval() == PeakMeter::tailMs);
+    m.update(0.f, 0.f, t + 1250ms);
+    CHECK(m.lights(0) == dot(30));
+    PeakMeter late;
+    late.update(1.f, 0.f, t);
+    late.update(0.f, 0.f, t + 1250ms);
+    CHECK(late.lights(0) == m.lights(0));
+    m.update(0.f, 0.f, t + 2250ms);
+    CHECK(!m.lights(0) && m.interval() == PeakMeter::idleMs);
+
+    // A new observed peak overtakes the old falling marker and gets a full hold.
+    late.update(.1f, .01f, t + 1400ms);
+    CHECK(late.lights(0) == lit(30) && late.interval() == PeakMeter::activeMs);
+    late.update(0.f, 0.f, t + 2150ms);
+    CHECK(late.lights(0) == dot(30) && late.lights(1) == dot(15));
+    late.update(0.f, 0.f, t + 20s);
+    CHECK(!late.lights(0) && !late.lights(1));
+
+    // Repeated identical readings extend the hold even without repainting.
+    m = {};
+    m.update(.01f, 1.f, t);
+    CHECK(!m.update(.01f, 1.f, t + 500ms));
+    m.update(0.f, 0.f, t + 900ms);
+    CHECK(m.lights(0) == dot(15) && m.lights(1) == (lit(23) | dot(45)));
+    CHECK(m.interval() == PeakMeter::activeMs);
+    m = {};
+    CHECK(!m.lights(0) && !m.lights(1) && m.interval() == PeakMeter::idleMs);
+    return 0;
+}
+
 int main() {
+    CHECK(checkMeter() == 0);
     PanelMotion motion;
     CHECK(!motion.active() && motion.highlight(1000) == 1. && motion.offset(1000) == 0);
     motion.page = motion.hover = 1000;
