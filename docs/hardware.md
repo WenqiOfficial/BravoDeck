@@ -29,6 +29,12 @@
 - ASIO 直出绕过 Windows 软件峰值表。面板通过 `IAudioMeterInformation::QueryHardwareSupport` 判断端点是否支持硬件电平。SK02 直出期间显示实际缓冲信息，其他具备硬件峰值表的型号仍需真机验证。[Windows 峰值表接口](https://learn.microsoft.com/windows/win32/api/endpointvolume/nn-endpointvolume-iaudiometerinformation)
 - 自动检测依据即插即用状态和活动端点。端点正常但模拟输出无声时，请使用手动恢复。USB 端口重置会同时重新枚举同一复合设备的其他接口。
 
+## 0.7.0 恢复结果验证范围
+
+一台 SK02 使用 BRAVO-HD 驱动。只读检查时输出端点在线，Windows 共享格式为 192000 Hz / 32 bit、双声道，ASIO 空闲。此轮未向真机提交音频流，未切换格式、重启音频接口、重置 USB、休眠或实际安装。
+
+[恢复对照示例](RecoveryReview.png)使用模拟设备、时间和时钟读数，由原生面板绘制。独立桌面测试将提权、扫描和记录写入换为模拟结果，走过手动确认、取消、ASIO 占用、重查、持续停滞、扫描失败、3010 和返回流程。复查不会再启动恢复进程或追加记录。离线测试另覆盖录音、独占、掉线重连、同名设备和跨午夜的前后读数。
+
 ## 0.6.1 电平表验证范围
 
 一台 SK02 在 192 kHz / 32 bit 下只读核对 Windows 端点峰值接口，仍未报告硬件峰值表。用模拟峰值和 ASIO 状态验证翻板切换、离开面板停表、返回时清除旧峰值，以及两种面板在四档缩放下的绘制。详见[测试口径](maintenance.md#资源占用)和[选型对照](metering.md)。
