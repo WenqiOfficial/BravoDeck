@@ -18,6 +18,6 @@ struct Diagnosis {
     wstring text() const;
 };
 Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio,
-                   const wstring& asioVersion);
+                   const wstring& asioVersion, bool offline = false);
 PCWSTR testBlocker(const OutputCheck& output, int asioState);
 } // namespace deck

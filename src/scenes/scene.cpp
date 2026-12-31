@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "devices/routing.h"
 #include <algorithm>
 
 namespace deck {
@@ -139,7 +140,8 @@ Results planScene(const Scene& scene, const Choices& choices, const Snapshot& st
     for (int i = 0; i < 3; ++i) {
         if (!choices[i] || (i && !scene.asioDepth))
             continue;
-        if (!valid || (i && !driver.installed) || (!i && (!state.output.rate || !state.output.bits)))
+        if (!valid || (i && (!driver.installed || !state.asioTarget)) ||
+            (!i && (!state.output.rate || !state.output.bits)))
             r[i] = Step::unavailable;
         else if (driver.installed && driver.state < 0)
             r[i] = Step::unavailable;
@@ -161,12 +163,19 @@ Results planScene(const Scene& scene, const Choices& choices, const Snapshot& st
 Results applyScene(const Scene& scene, const Choices& choices, const wstring& device, Endpoint& output) {
     // Resolve the same output again. Never use the default or a nearest match.
     const auto check = checkOutput(device);
-    const bool attached = check.state == OutputState::active && output.matches({check.endpointId, {}});
+    auto hardware = devices();
+    const auto selected = selectDevice(hardware, device);
+    const bool attached = selected.ready() && check.state == OutputState::active && output.matches({check.endpointId});
     const auto exact = output.choice(scene.rate, scene.depth);
     auto result = planScene(scene, choices, {check.format, readAsio(),
-                            exact.rate == scene.rate && exact.bits == scene.depth, check.sessions.idle(), attached});
+                            exact.rate == scene.rate && exact.bits == scene.depth, check.sessions.idle(),
+                            attached, ownsAsio(hardware, selected)});
     return commitScene(scene, result, [&](int rate, int bits) { return output.apply(rate, bits); },
-                       [](int bits, int delay) { return setAsio(bits, delay, true); });
+                       [&](int bits, int delay) {
+                           if (!ownsAsio(devices(), selected))
+                               return AsioResult::conflict;
+                           return setAsio(bits, delay, true);
+                       });
 }
 
 PCWSTR stepText(Step step) {

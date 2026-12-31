@@ -119,7 +119,7 @@ PCWSTR testBlocker(const OutputCheck& out, int asioState) {
     return nullptr;
 }
 
-Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, const wstring& driver) {
+Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, const wstring& driver, bool offline) {
     Diagnosis d;
     SYSTEMTIME now{};
     GetLocalTime(&now);
@@ -136,7 +136,7 @@ Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, c
     d.volumeBlocked = d.ready && !asio.running() &&
                       (out.volume == VolumeState::muted || out.volume == VolumeState::zero);
     if (device.id.empty())
-        d.headline = L"未选择设备";
+        d.headline = offline ? L"所选设备已断开" : L"未选择设备";
     else if (!device.statusKnown)
         d.headline = L"设备状态未知";
     else if (device.problem)
@@ -169,7 +169,8 @@ Diagnosis diagnose(const Device& device, OutputCheck output, const Asio& asio, c
     // Never include friendly names, raw IDs, registry paths or host process details.
     d.report = {
         {L"BravoDeck", APP_VERSION L" / Windows x64"},
-        {L"设备", device.id.empty() ? L"未选择" : device.isSk02() ? L"Fosi Audio SK02" : L"USB Audio"},
+        {L"设备", device.id.empty() ? (offline ? L"已断开" : L"未选择") :
+                                    device.isSk02() ? L"Fosi Audio SK02" : L"USB Audio"},
         {L"WDM / ASIO", versionText(device.version) + L" / " + versionText(driver)},
         {L"设备状态", d.headline},
         {L"Windows 共享格式", d.format},

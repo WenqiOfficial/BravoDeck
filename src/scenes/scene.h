@@ -20,7 +20,7 @@ using Results = std::array<Step, 3>;
 struct Snapshot {
     Format output;
     Asio asio;
-    bool exact{}, idle{}, attached{};
+    bool exact{}, idle{}, attached{}, asioTarget{};
 };
 Scene captureScene(Format output, const Asio& driver);
 Results planScene(const Scene& scene, const Choices& choices, const Snapshot& state);

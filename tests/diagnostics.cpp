@@ -110,6 +110,9 @@ int main() {
     unsafe.endpointId.clear();
     CHECK(!canCheckPlayback(unsafe, 0));
     CHECK(!diagnose({}, {}, {}, {}).ready);
+    const auto unplugged = diagnose({}, {}, {}, {}, true);
+    CHECK(!unplugged.ready && unplugged.headline == L"所选设备已断开");
+    CHECK(unplugged.text().find(L"未选择") == wstring::npos);
     for (const int state : {-1, 1, 2, 3, 4})
         CHECK(testBlocker(out, state));
     for (auto activity : {Activity::playing, Activity::unknown, Activity::absent}) {

@@ -33,6 +33,14 @@ int main() {
     state.asio.bits = 32;
     state.asio.delay = 30;
     constexpr Choices all{true, true, true};
+    // An idle global driver still needs an explicit owner before any write.
+    const auto sharedOnly = planScene(s, all, state);
+    CHECK((sharedOnly == Results{Step::ready, Step::unavailable, Step::unavailable}));
+    int formatCalls = 0, driverCalls = 0;
+    commitScene(s, sharedOnly, [&](int, int) { ++formatCalls; return S_OK; },
+                [&](int, int) { ++driverCalls; return AsioResult::saved; });
+    CHECK(formatCalls == 1 && driverCalls == 0);
+    state.asioTarget = true;
     auto result = planScene(s, all, state);
     CHECK((result == Results{Step::ready, Step::ready, Step::ready}));
     int writes = 0;
@@ -61,6 +69,9 @@ int main() {
     });
     CHECK((writes == 3 && one == Results{Step::unsupported, Step::skip, Step::busy}));
     state.asio.state = 1;
+    state.asioTarget = false;
+    CHECK((planScene(s, all, state) == Results{Step::busy, Step::unavailable, Step::unavailable}));
+    state.asioTarget = true;
     CHECK((planScene(s, all, state) == Results{Step::busy, Step::busy, Step::busy}));
     commitScene(s, planScene(s, all, state), failFormat, saveDriver);
     CHECK(writes == 3);
