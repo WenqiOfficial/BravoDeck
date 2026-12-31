@@ -3,7 +3,7 @@
 #include "audio/audition.h"
 #include "devices/diagnostics.h"
 #include "devices/history.h"
-#include "devices/recovery.h"
+#include "devices/routing.h"
 #include "drivers/bravo.h"
 #include "placement.h"
 #include "motion.h"
@@ -173,7 +173,9 @@ struct Panel {
     std::vector<Device> hardware;
     Device selected;
     std::shared_ptr<DeviceScan> pending;
-    wstring requested;
+    DeviceTarget selection;
+    bool changingHardware{}, singleAsio{};
+    wstring badge;
     bool rescan{}, wantInput{}, verifyProgress{};
     ComPtr<IAudioEndpointVolumeCallback> volumeCallback;
     ULONGLONG lastRefresh{}, retryAfter{};
@@ -210,7 +212,13 @@ struct Panel {
     bool motionRunning{};
 
     void scan(const wstring& device = {});
-    bool switchingDevice() const { return !requested.empty() && !sameDevice(requested, selected.id); }
+    void hardwareChanged(UINT delay);
+    bool switchingDevice() const {
+        return changingHardware || (pending && selection.saveWhenOnline && !sameDevice(selection.id, selected.id));
+    }
+    bool offline() const { return selected.id.empty() && !selection.id.empty() && !switchingDevice(); }
+    bool canAdjust() const { return !switchingDevice() && wantInput == input && selected.ready() && audio.active(); }
+    bool asioTarget() const { return !switchingDevice() && singleAsio && outputActive; }
     void setMini(bool mini);
     void openScenes(int slot);
     void sceneAction(Action action, int value = 0);
@@ -236,7 +244,7 @@ struct Panel {
     void confirmAction();
     void refresh(bool force = false);
     bool asioOutput() const;
-    bool showMeter() const { return !meterFailed && audio.metered(asioOutput()); }
+    bool showMeter() const { return !switchingDevice() && !meterFailed && audio.metered(asioOutput()); }
     void resetMeter(bool failed = false);
     void tickMeter();
     void pollJob();

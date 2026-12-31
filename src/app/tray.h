@@ -28,7 +28,7 @@ inline wstring presetLabel(const Asio& driver) {
     for (const auto& preset : presets)
         if (driver.bits == preset.bits && driver.delay == preset.delay)
             name = preset.name;
-    return wstring(L"ASIO   ") + name + L"   " + std::to_wstring(driver.bits) + L" bit / " +
+    return wstring(L"ASIO 全局   ") + name + L"   " + std::to_wstring(driver.bits) + L" bit / " +
            std::to_wstring(driver.delay) + L" ms";
 }
 } // namespace deck

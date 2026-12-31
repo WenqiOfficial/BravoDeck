@@ -168,11 +168,11 @@ void Panel::sceneAction(Action action, int value) {
         case Action::renameScene: {
             const bool capturing = action == Action::captureScene;
             if (capturing) {
-                if (pending || input || !selected.ready() || !audio.active())
+                if (pending || input || !canAdjust())
                     return;
                 audio.refresh();
                 asio = readAsio();
-                s.draft = captureScene(audio.format, asio);
+                s.draft = captureScene(audio.format, asioTarget() ? asio : Asio{});
                 s.draft.name = empty ? L"场景 " + std::to_wstring(s.index + 1) : current.scene.name;
                 if (!s.draft.valid()) {
                     notify(L"无法保存当前输出格式", true);
@@ -232,9 +232,12 @@ void Panel::sceneAction(Action action, int value) {
             break;
         }
         case Action::applyScene: {
-            if (empty || input || pending || !selected.ready() || !audio.active() || test || process)
+            if (empty || input || pending || !canAdjust() || test || process)
                 return;
-            s.results = applyScene(current.scene, s.selected, selected.id, audio);
+            auto choices = s.selected;
+            if (!asioTarget())
+                choices[1] = choices[2] = false;
+            s.results = applyScene(current.scene, choices, selected.id, audio);
             s.reported = true;
             refresh(true);
             if (s.results[0] == Step::saved || s.results[0] == Step::unconfirmed)

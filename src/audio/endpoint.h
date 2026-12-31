@@ -52,8 +52,10 @@ OutputCheck checkOutput(const wstring& id, OutputProbe probe = OutputProbe::snap
 struct EndpointInfo {
     wstring id;
     std::vector<WAVEFORMATEXTENSIBLE> formats;
+    wstring owner;
+    bool input{};
 };
-EndpointInfo probeEndpoint(const wstring& id, bool input);
+EndpointInfo probeEndpoint(const wstring& id, bool input, bool includeFormats = true);
 
 class Endpoint {
     ComPtr<IMMDevice> device;
@@ -63,7 +65,8 @@ class Endpoint {
     UINT meterChannels{};
     bool hardwareMeter{};
     std::vector<WAVEFORMATEXTENSIBLE> formats;
-    wstring endpointId;
+    wstring endpointId, owner;
+    bool input{};
 
   public:
     Format format{};
@@ -74,6 +77,7 @@ class Endpoint {
     bool active() const { return device != nullptr; }
     bool matches(const EndpointInfo& info) const { return active() && endpointId == info.id; }
     bool adjustable() const { return volume != nullptr; }
+    bool hasChoices() const { return !formats.empty(); }
     bool metered(bool direct) const { return meter && (!direct || hardwareMeter); }
     Endpoint() = default;
     Endpoint(const Endpoint&) = delete;

@@ -40,6 +40,9 @@ OutputState findEndpoint(const wstring& id, EDataFlow flow, ComPtr<IMMDevice>& e
         FAILED(list->GetCount(&count)))
         return OutputState::unknown;
     auto result = OutputState::missing;
+    // A USB interface may expose several render endpoints. Enumeration order
+    // does not identify the intended one. Never route by the first match.
+    ComPtr<IMMDevice> active;
     for (UINT i = 0; i < count; ++i) {
         ComPtr<IMMDevice> item;
         auto match = FAILED(list->Item(i, &item)) ? Match::unknown : matchEndpoint(item.Get(), id);
@@ -53,12 +56,17 @@ OutputState findEndpoint(const wstring& id, EDataFlow flow, ComPtr<IMMDevice>& e
         if (FAILED(item->GetState(&state)))
             return OutputState::unknown;
         if (state == DEVICE_STATE_ACTIVE) {
-            endpoint = std::move(item);
-            return OutputState::active;
+            if (active)
+                return OutputState::unknown;
+            active = std::move(item);
+            continue;
         }
         result = OutputState::inactive;
     }
-    return result;
+    if (!active)
+        return result;
+    endpoint = std::move(active);
+    return OutputState::active;
 }
 
 Format current(IMMDevice* device) {
@@ -237,7 +245,7 @@ OutputCheck checkOutput(const wstring& id, OutputProbe probe) {
     return result;
 }
 
-EndpointInfo probeEndpoint(const wstring& id, bool input) {
+EndpointInfo probeEndpoint(const wstring& id, bool input, bool includeFormats) {
     EndpointInfo info;
     ComPtr<IMMDevice> device;
     if (findEndpoint(id, input ? eCapture : eRender, device) != OutputState::active)
@@ -246,7 +254,11 @@ EndpointInfo probeEndpoint(const wstring& id, bool input) {
     if (FAILED(device->GetId(&key)))
         return info;
     info.id = key;
+    info.owner = id;
+    info.input = input;
     CoTaskMemFree(key);
+    if (!includeFormats)
+        return info;
     const auto format = current(device.Get());
     ComPtr<IAudioClient> client;
     if (format.channels < 1 || format.channels > 2 ||
@@ -292,6 +304,8 @@ void Endpoint::bind(EndpointInfo info, IAudioEndpointVolumeCallback* callback) {
     gain = levels[0] = levels[1] = 0;
     format = {};
     endpointId = std::move(info.id);
+    owner = std::move(info.owner);
+    input = info.input;
     formats.clear();
     ComPtr<IMMDeviceEnumerator> enumerator;
     if (endpointId.empty() ||
@@ -299,7 +313,11 @@ void Endpoint::bind(EndpointInfo info, IAudioEndpointVolumeCallback* callback) {
         FAILED(enumerator->GetDevice(endpointId.c_str(), &device)))
         return;
     DWORD state{};
-    if (FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE) {
+    ComPtr<IMMEndpoint> endpoint;
+    EDataFlow flow{};
+    if (FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE ||
+        matchEndpoint(device.Get(), owner) != Match::target || FAILED(device.As(&endpoint)) ||
+        FAILED(endpoint->GetDataFlow(&flow)) || flow != (input ? eCapture : eRender)) {
         device.Reset();
         return;
     }
@@ -338,6 +356,18 @@ Format Endpoint::choice(int rate, int bits) const {
 }
 
 HRESULT Endpoint::apply(int rate, int bits) {
+    // The policy API resolves a string again. Check the live owner immediately
+    // before submitting it, even if the hotplug notification has not arrived.
+    ComPtr<IMMDevice> live;
+    if (!active() || findEndpoint(owner, input ? eCapture : eRender, live) != OutputState::active)
+        return AUDCLNT_E_DEVICE_INVALIDATED;
+    wchar_t* key{};
+    if (FAILED(live->GetId(&key)))
+        return AUDCLNT_E_DEVICE_INVALIDATED;
+    const bool same = key && endpointId == key;
+    CoTaskMemFree(key);
+    if (!same)
+        return AUDCLNT_E_DEVICE_INVALIDATED;
     for (auto& fmt : formats) {
         if (int(fmt.Format.nSamplesPerSec) != rate || fmt.Samples.wValidBitsPerSample != bits)
             continue;

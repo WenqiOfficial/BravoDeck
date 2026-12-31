@@ -61,6 +61,9 @@ int main() {
     });
     CHECK((writes == 3 && one == Results{Step::unsupported, Step::skip, Step::busy}));
     state.asio.state = 1;
+    state.asioTarget = false;
+    CHECK((planScene(s, all, state) == Results{Step::busy, Step::unavailable, Step::unavailable}));
+    state.asioTarget = true;
     CHECK((planScene(s, all, state) == Results{Step::busy, Step::busy, Step::busy}));
     commitScene(s, planScene(s, all, state), failFormat, saveDriver);
     CHECK(writes == 3);

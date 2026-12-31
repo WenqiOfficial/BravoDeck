@@ -268,11 +268,15 @@ class Face {
             text(x, 4 + int(p.pressed == id), 40, 40, glyph, 16, warm ? orange : sub, DT_CENTER, 400, 3);
         };
         const bool switching = p.switchingDevice();
-        const auto caption = switching ? L"正在连接…" : p.selected.id.empty() ?
-                             (p.placement.mini ? L"BravoDeck" : L"选择设备") : p.selected.name.c_str();
+        const bool identify = !switching && !p.selected.id.empty() && p.hardware.size() > 1;
+        const wstring caption = switching ? L"正在连接…" : p.offline() ? L"已断开  " + p.badge :
+                                p.selected.id.empty() ? (p.placement.mini ? L"BravoDeck" : L"选择设备") :
+                                identify && p.page == Page::mixer && p.selected.isSk02() ? L"Fosi SK02" :
+                                p.selected.name;
         if (p.placement.mini) {
-            text(54, 0, 220, 48, caption,
-                 16, paper, DT_LEFT, 600);
+            text(54, 0, identify ? 160 : 220, 48, caption, 16, paper, DT_LEFT, 600);
+            if (identify)
+                text(214, 0, 56, 48, p.badge, 13, amber, DT_RIGHT, 600, 1);
             icon(Action::pin, 281, p.placement.pinned ? L"\uE77A" : L"\uE718", p.placement.pinned != 0);
             icon(Action::compact, 323, L"\uE740");
             icon(Action::close, 365, L"\uE8BB");
@@ -285,8 +289,10 @@ class Face {
         const bool stalled = p.page == Page::recovery && p.diagnosis.stalled;
         const bool connected = p.page == Page::recovery ? p.diagnosis.ready : p.audio.active() || p.asioOutput();
         led(203, 24, stalled || switching ? amber : green, connected || stalled || switching);
-        text(216, 9, end - 250, 30, caption, 14,
+        text(216, 9, end - 250 - (identify ? 53 : 0), 30, caption, 14,
              p.hover == picker || p.focus == picker ? amber : paper);
+        if (identify)
+            text(end - 87, 9, 56, 30, p.badge, 13, amber, DT_RIGHT, 600, 1);
         stroke(end - 23, 22, end - 18, 27, sub);
         stroke(end - 18, 27, end - 12, 21, sub);
         if (p.page == Page::mixer)
@@ -367,8 +373,12 @@ class Face {
             streamDetails(moving ? p.flip.stream : p.asio.stream);
         else if (moving || p.showMeter())
             meters();
-        else if (!p.switchingDevice())
-            text(x, y, w, h, L"电平不可用", 13, sub, DT_CENTER);
+        else if (!p.switchingDevice()) {
+            const auto reason = p.offline() ? L"等待设备重新连接" :
+                p.selected.id.empty() && !p.hardware.empty() ? L"请在顶部选择设备" :
+                p.input && !p.capture ? L"输入不可用" : L"电平不可用";
+            text(x, y, w, h, reason, 13, sub, DT_CENTER);
+        }
 
         int top = y, bottom = y + h;
         double tilt = 0;
@@ -459,7 +469,7 @@ class Face {
         POINT bounds[]{{left, top}, {left + dialSide, top + dialSide}};
         if (LPtoDP(dc, bounds, 2)) {
             int w = bounds[1].x - bounds[0].x, h = bounds[1].y - bounds[0].y;
-            bool lit = p.audio.adjustable() && !p.audio.muted;
+            bool lit = p.canAdjust() && p.audio.adjustable() && !p.audio.muted;
             bool highlighted = p.focus.action == Action::knob || p.hover.action == Action::knob ||
                                p.pressed.action == Action::knob;
             auto& bitmap = p.dialBitmap;
@@ -487,19 +497,20 @@ class Face {
     }
     void mixer() {
         display();
-        control(Action::knob, 408, 68, 146, 143, 0, p.audio.adjustable());
+        const bool writable = p.canAdjust();
+        control(Action::knob, 408, 68, 146, 143, 0, writable && p.audio.adjustable());
         dial();
         key(Action::mute, 412, 215, 67, 30, p.audio.muted ? L"已静音" : L"静音", 0, p.audio.muted,
-            p.audio.adjustable(), 0, 13);
-        key(Action::levels, 487, 215, 68, 30, L"声道", 0, false, p.audio.channels >= 2, 0, 13);
+            writable && p.audio.adjustable(), 0, 13);
+        key(Action::levels, 487, 215, 68, 30, L"声道", 0, false, writable && p.audio.channels >= 2, 0, 13);
         rect(20, 262, 536, 1, ink);
         rect(20, 263, 536, 1, rim);
         rect(285, 282, 1, 187, ink);
         rect(286, 282, 1, 187, rim);
         auto fmt = p.audio.format;
         section(21, 276, 244, L"Windows 共享");
-        key(Action::output, 158, 275, 50, 25, L"输出", 0, !p.input, true, 0, 12);
-        key(Action::input, 213, 275, 50, 25, L"输入", 0, p.input, p.capture, 0, 12);
+        key(Action::output, 158, 275, 50, 25, L"输出", 0, !p.input, p.outputActive && !p.switchingDevice(), 0, 12);
+        key(Action::input, 213, 275, 50, 25, L"输入", 0, p.input, p.capture && !p.switchingDevice(), 0, 12);
         text(21, 306, 244, 22, L"采样率  /  kHz", 12, sub);
         int n = 0;
         for (int rate : rates) {
@@ -507,15 +518,17 @@ class Face {
             if (!supported && rate != fmt.rate && (rate == 32000 || rate > 384000))
                 continue;
             key(Action::rate, 21 + (n % 4) * 62, 331 + (n / 4) * 31, 57, 27, khz(rate), rate,
-                rate == fmt.rate, supported, 1, 15);
+                rate == fmt.rate, writable && supported, 1, 15);
             ++n;
         }
         if (n <= 8)
             text(21, 400, 244, 22, L"位深", 12, sub);
         for (int i = 0; i < 3; ++i)
             key(Action::bit, 21 + i * 83, 432, 77, 32, std::to_wstring(depths[i]) + L" bit", depths[i],
-                fmt.bits == depths[i], p.audio.choice(0, depths[i]).rate != 0, 1);
-        if (p.asio.running()) {
+                fmt.bits == depths[i], writable && p.audio.choice(0, depths[i]).rate != 0, 1);
+        if (p.asio.installed && !p.asioTarget())
+            section(308, 276, 247, L"ASIO 偏好", L"全局只读");
+        else if (p.asio.running()) {
             section(308, 276, 247, L"ASIO 偏好", L"已锁定");
             text(497, 276, 18, 23, L"\uE72E", 12, sub, DT_CENTER, 400, 3);
         } else
@@ -527,8 +540,8 @@ class Face {
         text(308, 306, 246, 22, L"位深", 12, sub);
         for (int i = 0; i < 3; ++i)
             key(Action::asioBit, 308 + i * 83, 331, 78, 29, std::to_wstring(depths[i]) + L" bit", depths[i],
-                p.asio.bits == depths[i], p.asio.allows(depths[i]), 1);
-        bool canEdit = p.asio.allows(p.asio.bits);
+                p.asio.bits == depths[i], p.asioTarget() && p.asio.allows(depths[i]), 1);
+        bool canEdit = p.asioTarget() && p.asio.allows(p.asio.bits);
         text(308, 370, 245, 22, L"缓冲  /  ms", 12, sub);
         for (int i = 0; i < int(buffers.size()); ++i) {
             int ms = buffers[i];
@@ -547,13 +560,13 @@ class Face {
         section(24, 77, 526, L"启动与恢复");
         settingSwitch(Action::startup, 24, L"开机启动", p.startup, true);
         settingSwitch(Action::automatic, 295, L"登录或唤醒后自动恢复", p.automatic,
-                      !p.selected.id.empty() || p.automatic);
-        section(24, 171, 526, L"ASIO 预设", L"位深  /  缓冲");
+                      (!p.selected.id.empty() && !p.switchingDevice()) || p.automatic);
+        section(24, 171, 526, L"ASIO 预设", p.asio.installed && !p.asioTarget() ? L"全局只读" : L"位深  /  缓冲");
         for (int i = 0; i < int(std::size(presets)); ++i) {
             const auto [name, bits, delay] = presets[i];
             const int x = 24 + i * 179;
             const bool current = p.asio.bits == bits && p.asio.delay == delay;
-            const bool enabled = p.asio.allows(bits);
+            const bool enabled = p.asioTarget() && p.asio.allows(bits);
             const int y = 205 + button(Action::preset, x, 205, 169, 38, i, current, enabled, current && !enabled);
             const auto values = std::to_wstring(bits) + L" / " + std::to_wstring(delay) + L" ms";
             const Color label = !enabled ? current ? paper : dim : current ? amber : paper;
@@ -568,36 +581,62 @@ class Face {
              DT_LEFT, 500, 1);
         text(40, 360, 492, 28,
              p.selected.problem ? L"设备错误  " + std::to_wstring(p.selected.problem)
+                                : !p.asioTarget() && p.asio.installed ? L"全局    " + p.asio.summary()
                                 : p.selected.name + L"    " + p.asio.summary(),
              13, amber);
         key(Action::online, 24, 415, 169, 38, L"官方驱动安装", 0, false, !p.process);
         key(Action::offline, 203, 415, 169, 38, L"本地 ZIP / MSI", 0, false, !p.process);
         key(Action::vendor, 382, 415, 169, 38, L"Fosi 支持页");
     }
-    void deviceRow(int index) {
-        const auto& item = p.hardware[index];
-        const bool current = sameDevice(p.selected.id, item.id);
-        const int top = 122 + 55 * (index - p.listOffset);
-        const int y = top + button(Action::device, 24, top, 527, 44, index, current, !p.process, false);
-        const bool duplicate = std::any_of(p.hardware.begin(), p.hardware.end(), [&](const Device& other) {
-            return &other != &item && other.name == item.name;
-        });
-        if (current)
-            rect(26, y + 9, 3, 26, orange);
-        text(40, y, duplicate ? 222 : 365, 44, item.name, 15,
-             p.process ? dim : current ? amber : paper, DT_LEFT, 600);
-        if (duplicate) {
-            auto instance = item.id.substr(item.id.find_last_of(L'\\') + 1);
-            if (instance.size() > 16)
-                instance = L"…" + instance.substr(instance.size() - 15);
-            text(266, y, 135, 44, instance, 13, sub, DT_RIGHT, 400, 1);
+    void devicePage() {
+        const int count = int(p.hardware.size());
+        const auto status = p.switchingDevice() ? L"正在检查…" :
+                            p.offline() ? p.badge + L"  已断开" :
+                            count > 6 ? std::to_wstring(p.listOffset + 1) + L"–" +
+                                std::to_wstring(p.listOffset + 6) + L" / " + std::to_wstring(count) :
+                            std::to_wstring(count) + L" 台已连接";
+        section(24, 72, 527, L"USB 音频设备", status);
+        if (!count) {
+            text(24, 132, 528, 42, p.offline() ? L"等待设备重新连接" : L"等待连接 BRAVO-HD 设备", 16, sub, DT_CENTER);
+            key(Action::options, 165, 207, 246, 42, L"驱动与诊断", 1);
+            return;
         }
-        const bool issue = item.statusKnown && !item.ready();
-        const auto state = !item.statusKnown ? L"未知" : item.ready() ? L"已启动" :
-                           item.problem ? L"错误 " + std::to_wstring(item.problem) : L"未启动";
-        well(416, y + 9, 121, 26, glass);
-        led(430, y + 22, issue ? amber : green, item.statusKnown);
-        text(445, y, 80, 44, state, 13, issue ? amber : sub, DT_RIGHT);
+        for (int i = p.listOffset; i < count && i < p.listOffset + 6; ++i) {
+            const auto& item = p.hardware[i];
+            const bool current = sameDevice(p.selected.id, item.id);
+            const bool enabled = !p.process && !p.changingHardware;
+            const int top = 107 + 55 * (i - p.listOffset);
+            const int y = top + button(Action::device, 24, top, 527, 48, i, current, enabled, false);
+            if (current)
+                rect(26, y + 9, 3, 30, orange);
+            text(40, y + 2, 278, 24, item.name, 15, !enabled ? dim : current ? amber : paper, DT_LEFT, 600);
+            const wstring type = item.bravoDriver ? L"BRAVO-HD" : L"Windows USB";
+            text(40, y + 24, 342, 20, type + L"   " + item.version, 12, sub, DT_LEFT, 400, 1);
+            const auto code = p.offline() ? deviceBadge(item.id, p.hardware, p.selection.id) :
+                                            deviceBadge(item.id, p.hardware);
+            text(326, y, 72, 48, code, 14, current ? amber : sub, DT_RIGHT, 600, 1);
+            const bool issue = item.statusKnown && !item.ready();
+            const auto state = !item.statusKnown ? L"未知" : item.ready() ? current ? L"已选择" : L"已启动" :
+                               item.problem ? L"错误 " + std::to_wstring(item.problem) : L"未启动";
+            well(416, y + 11, 121, 26, glass);
+            led(430, y + 24, issue ? amber : green, item.statusKnown);
+            text(445, y, 80, 48, state, 13, issue ? amber : sub, DT_RIGHT);
+        }
+        well(24, 443, 527, 31, glass);
+        if (p.selected.id.empty() || p.switchingDevice()) {
+            text(36, 443, 503, 31, p.switchingDevice() ? L"正在检查设备…" : L"请选择要控制的设备", 13, sub);
+            return;
+        }
+        text(39, 443, 75, 31, p.badge, 14, amber, DT_LEFT, 600, 1);
+        auto capability = [&](int x, PCWSTR label, bool on) {
+            led(x, 459, green, on);
+            text(x + 14, 443, 68, 31, label, 13, on ? paper : sub);
+        };
+        capability(130, L"输出", p.outputActive);
+        capability(209, L"输入", p.capture);
+        capability(287, L"电平", p.showMeter());
+        capability(366, L"音量", p.audio.adjustable());
+        capability(445, L"格式选项", p.audio.hasChoices());
     }
     void scenePage() {
         const auto& s = p.scenes;
@@ -605,7 +644,7 @@ class Face {
         const auto& scene = s.shown();
         const bool empty = item.scene.name.empty();
         const bool browsing = s.mode == SceneMode::browse;
-        const bool output = !p.input && p.selected.ready() && p.audio.active();
+        const bool output = !p.input && p.canAdjust();
         const bool available = output && !p.pending;
         for (int i = 0; i < slotCount; ++i) {
             const auto& name = s.slots[i].scene.name;
@@ -626,7 +665,7 @@ class Face {
             return khz(rate) + L" / " + std::to_wstring(depth);
         };
         auto numeric = [](int n) -> wstring { return n > 0 ? std::to_wstring(n) : L"—"; };
-        const bool asioKnown = p.asio.installed && p.asio.state >= 0;
+        const bool asioKnown = p.asioTarget() && p.asio.installed && p.asio.state >= 0;
         const wstring now[]{output ? outputText(p.audio.format.rate, p.audio.format.bits) : L"—",
                             numeric(asioKnown ? p.asio.bits : 0), numeric(asioKnown ? p.asio.delay : 0)};
         const wstring target[]{outputText(scene.rate, scene.depth), numeric(scene.asioDepth), numeric(scene.delay)};
@@ -634,7 +673,7 @@ class Face {
         constexpr PCWSTR units[]{L"kHz / bit", L"bit", L"ms"};
         for (int i = 0; i < 3; ++i) {
             const int y = 163 + 46 * i;
-            const bool exists = !scene.name.empty() && (!i || scene.asioDepth);
+            const bool exists = !scene.name.empty() && (!i || (scene.asioDepth && (preview || asioKnown)));
             const bool selected = exists && (preview || s.selected[i]);
             if (browsing)
                 key(Action::sceneItem, 38, y, 118, 36, names[i], i, selected, exists, 0, 13);
@@ -659,7 +698,7 @@ class Face {
             key(Action::importScene, 361, 326, 90, 34, L"导入");
             key(Action::exportScene, 461, 326, 90, 34, L"导出", 0, false, !empty);
             const auto shortcut = item.key ? L"Ctrl + Alt + " + std::to_wstring(item.key) : L"关闭";
-            const bool any = s.selected[0] || s.selected[1] || s.selected[2];
+            const bool any = s.selected[0] || (asioKnown && (s.selected[1] || s.selected[2]));
             key(Action::shortcut, 24, 405, 256, 44, (s.keyConflict ? L"冲突    " : L"快捷键    ") + shortcut,
                 0, s.keyConflict, !empty);
             key(Action::applyScene, 295, 405, 256, 44, L"应用所选", 0, !empty && any, !empty && any && available);
@@ -744,16 +783,8 @@ class Face {
             settingsPage();
             return;
         }
-        if (p.page == Page::selectDevice) {
-            section(24, 78, 528, L"USB 音频设备");
-            if (p.hardware.empty()) {
-                text(24, 132, 528, 42, L"等待连接 BRAVO-HD 设备", 16, sub, DT_CENTER);
-                key(Action::options, 165, 207, 246, 42, L"驱动与诊断", 1);
-            }
-            for (int i = p.listOffset; i < int(p.hardware.size()) && i < p.listOffset + 6; ++i)
-                deviceRow(i);
-            return;
-        }
+        if (p.page == Page::selectDevice)
+            return devicePage();
         if (p.page == Page::levels) {
             section(24, 78, 528, L"系统声道音量", p.selected.name);
             for (int i = 0; i < 2; ++i) {
@@ -920,7 +951,7 @@ class Face {
 
     void listenPage() {
         scoreDisplay();
-        const bool ready = !p.pending && !listenBlocker() && !p.test;
+        const bool ready = !p.pending && !p.switchingDevice() && !listenBlocker() && !p.test;
         key(Action::audition, 24, 418, 154, 40, L"左声道", int(Side::left), false, ready);
         if (p.test)
             key(Action::stopTest, 190, 418, 196, 40, L"■  停止", 0, true);
@@ -930,7 +961,7 @@ class Face {
     }
 
     void historyPage() {
-        const bool idle = !p.test && !p.process && !p.pending;
+        const bool idle = !p.test && !p.process && !p.pending && !p.switchingDevice();
         const auto& records = p.history.events;
         const bool empty = !records.front().time.dwHighDateTime;
         section(24, 120, 360, L"恢复记录", L"所有设备  ·  最近 5 条");
@@ -962,7 +993,7 @@ class Face {
         if (p.confirmation == Action::none) {
             const bool missing = p.selected.id.empty();
             const bool stalled = p.diagnosis.stalled && p.selected.isSk02();
-            text(24, 332, 528, 30, missing ? L"未选择设备" :
+            text(24, 332, 528, 30, p.offline() ? L"所选设备已断开" : missing ? L"未选择设备" :
                  stalled ? L"播放停滞，建议重置 USB 端口" : L"恢复前请停止播放和录音",
                  15, stalled ? amber : paper, DT_LEFT, 700);
             text(24, 365, 528, 26, missing ? L"请连接声卡并在顶部选择设备。" :
@@ -977,6 +1008,8 @@ class Face {
                                 cycle ? L"请先调低耳放音量。此设备的所有接口将暂时断开。" :
                                         L"播放和录音将中断。此操作需要管理员权限。";
             text(24, 332, 528, 30, question, 15, amber, DT_LEFT, 700);
+            if (!clear && p.hardware.size() > 1)
+                text(414, 332, 136, 30, p.badge, 15, amber, DT_RIGHT, 600, 1);
             text(24, 365, 528, 26, impact, 13, paper);
             // A double-click on the original action must not confirm it.
             key(Action::cancelConfirm, cycle ? 296 : 24, 418, 256, 40, L"取消");
@@ -1039,7 +1072,9 @@ class Face {
                               !p.audio.active() ? L"未连接输出设备" :
                               p.pending ? L"正在检查设备…" :
                               s.current().scene.name.empty() ? L"保存当前设置或导入场景" :
-                              s.reported ? L"上次应用结果" : L"更改共享格式可能中断播放";
+                              s.reported ? L"上次应用结果" :
+                              !p.asioTarget() && s.current().scene.asioDepth ? L"仅应用共享输出，ASIO 偏好只读" :
+                              L"更改共享格式可能中断播放";
             text(24, 496, 414, 36, hint, 13, sub);
         } else if (listening && !p.process) {
             if (p.test) {
@@ -1076,7 +1111,7 @@ class Face {
         } else {
             auto message = p.message;
             if (message.empty())
-                message = p.asio.summary();
+                message = L"全局    " + p.asio.summary();
             text(20, 496, 419, 36, message, 13, p.error ? RGB(255, 150, 123) : amber);
         }
         key(main ? Action::recovery : Action::back, 451, 498, 104, 32,
@@ -1230,8 +1265,12 @@ int exportPanel(const wchar_t* file) {
     auto wanted = preferred();
     if (!p.hardware.empty()) {
         p.selected = selectDevice(p.hardware, wanted);
+        p.selection.id = wanted.empty() ? p.selected.id : wanted;
+        p.badge = deviceBadge(p.selection.id, p.hardware);
+        p.singleAsio = ownsAsio(p.hardware, p.selected);
         p.audio.bind(probeEndpoint(p.selected.id, false));
-        p.capture = !probeEndpoint(p.selected.id, true).id.empty();
+        p.outputActive = p.audio.active();
+        p.capture = !probeEndpoint(p.selected.id, true, false).id.empty();
         p.knob = p.audio.gain;
     }
     p.asio = readAsio();

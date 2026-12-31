@@ -18,15 +18,15 @@ struct DeviceScan {
     wstring version;
     HRESULT result{};
 
-    void probe(const wstring& wanted, bool diagnostics, OutputProbe mode) {
+    void probe(const DeviceTarget& wanted, bool capture, bool diagnostics, OutputProbe mode) {
         result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(result))
             return;
         hardware = devices();
-        selected = selectDevice(hardware, wanted);
-        if (!selected.id.empty()) {
-            output = probeEndpoint(selected.id, false);
-            input = probeEndpoint(selected.id, true);
+        selected = wanted.resolve(hardware);
+        if (selected.ready()) {
+            output = probeEndpoint(selected.id, false, !capture);
+            input = probeEndpoint(selected.id, true, capture);
         }
         if (diagnostics)
             check = checkOutput(selected.id, selected.ready() ? mode : OutputProbe::snapshot);
@@ -159,29 +159,47 @@ void MeterFlip::advance(Clock::time_point now) {
     phase = std::clamp(phase + (details ? 1. : -1.) * elapsed.count() / durationMs, 0., 1.);
 }
 
+void Panel::hardwareChanged(UINT delay) {
+    if (hidden)
+        return;
+    // Invalidate the old targets immediately, including during debounce.
+    changingHardware = true;
+    rescan = pending != nullptr;
+    cancelTest();
+    confirmation = Action::none;
+    hover = pressed = focus = {};
+    controls.clear();
+    if (GetCapture() == window)
+        ReleaseCapture();
+    resetMeter();
+    InvalidateRect(window, nullptr, FALSE);
+    if (!SetTimer(window, scanTimer, delay, nullptr))
+        scan();
+}
+
 void Panel::scan(const wstring& device) {
     if (!device.empty())
-        requested = device;
+        selection.choose(device);
     if (pending) {
         rescan = true;
         return;
     }
     pending = std::make_shared<DeviceScan>();
-    auto wanted = requested.empty() ? preferred() : requested;
+    KillTimer(window, scanTimer);
     const auto mode = (verifyProgress || diagnosis.stalled) && !test && !process
                           ? OutputProbe::silentPlayback : OutputProbe::snapshot;
     try {
-        std::thread([work = pending, hwnd = window, wanted = std::move(wanted),
+        std::thread([work = pending, hwnd = window, wanted = selection, captureInput = wantInput,
                      diagnostics = page == Page::recovery, mode] {
-            work->probe(wanted, diagnostics, mode);
+            work->probe(wanted, captureInput, diagnostics, mode);
             work->ready = true;
             PostMessageW(hwnd, scanReady, 0, 0);
         }).detach();
     } catch (const std::system_error&) {
         pending.reset();
         verifyProgress = false;
-        requested.clear();
         diagnosis = {};
+        retryScan();
         notify(L"无法启动设备扫描", true);
     }
 }
@@ -204,14 +222,14 @@ void Panel::finishScan() {
         scan();
         return;
     }
-    auto device = std::move(requested);
-    requested.clear();
     verifyProgress = false;
     if (FAILED(result->result)) {
         diagnosis = {};
+        retryScan();
         notify(L"音频服务初始化失败", true);
         return;
     }
+    changingHardware = false;
     hardware = std::move(result->hardware);
     auto& next = result->selected;
     const bool switched = !sameDevice(selected.id, next.id);
@@ -223,18 +241,18 @@ void Panel::finishScan() {
         scenes.reported = false;
     }
     selected = std::move(next);
-    if (!device.empty()) {
-        if (sameDevice(device, selected.id)) {
-            if (!save(L"Device", selected.id))
-                notify(L"设备选择保存失败", true);
-        } else
-            notify(L"所选设备已断开", true);
+    if (selection.accept(hardware, selected) && !save(L"Device", selected.id)) {
+        selection.saveWhenOnline = true;
+        notify(L"设备选择保存失败", true);
     }
+    badge = deviceBadge(selection.id, hardware);
+    singleAsio = ownsAsio(hardware, selected);
     listOffset = std::clamp(listOffset, 0, std::max(0, int(hardware.size()) - 6));
     capture = !result->input.id.empty();
     const bool previousInput = input;
-    input = wantInput && capture;
-    wantInput = input;
+    // Losing a microphone must not redirect its volume or format controls
+    // to the speakers. Stay on input until it returns or the user switches.
+    input = wantInput;
     outputActive = !result->output.id.empty();
     auto& info = input ? result->input : result->output;
     const bool sameEndpoint = !switched && previousInput == input && audio.matches(info);
@@ -244,6 +262,12 @@ void Panel::finishScan() {
         retryScan();
     if (!input)
         outputActive = audio.active();
+    else
+        capture = audio.active();
+    if (!sameEndpoint) {
+        flip = {};
+        scenes.reported = false;
+    }
     motion.dial = 0;
     knob = audio.gain;
     asio = readAsio();
@@ -252,15 +276,13 @@ void Panel::finishScan() {
         if (test && (!selected.ready() || testBlocker(*result->check, asio.state) ||
                      diagnosis.output.endpointId != result->check->endpointId))
             cancelTest();
-        diagnosis = diagnose(selected, std::move(*result->check), asio, version);
+        diagnosis = diagnose(selected, std::move(*result->check), asio, version, offline());
     }
     lastRefresh = GetTickCount64();
     startup = autoStart();
     automatic = number(settings, L"AutoRecover") != 0;
     if (page == Page::levels && audio.channels < 2)
         change(Page::mixer);
-    if (device.empty() && !selected.id.empty() && preferred().empty())
-        save(L"Device", selected.id);
     // Device rows use indices, which may now refer to different instances.
     controls.clear();
     if (!sameEndpoint || !audio.active() || page == Page::selectDevice) {
@@ -389,6 +411,8 @@ void Panel::change(Page target) {
 }
 
 void Panel::gain(float value, int c) {
+    if (!canAdjust())
+        return;
     const bool muted = audio.muted;
     if (c >= 0 && linked) {
         float old = audio.levels[c];
@@ -432,7 +456,7 @@ void Panel::diagnosePage(DiagnosticTab target) {
 
 void Panel::startTest(Side side) {
     if (page != Page::recovery || tab != DiagnosticTab::listen || !diagnosis.ready ||
-        process || pending || test || testBlocker(diagnosis.output, asio.state))
+        process || pending || test || switchingDevice() || testBlocker(diagnosis.output, asio.state))
         return;
     test = std::make_shared<Audition>(side);
     try {
@@ -484,7 +508,7 @@ void Panel::finishTest() {
 }
 
 void Panel::confirmAction() {
-    if (page != Page::recovery || tab != DiagnosticTab::history || process || test || pending)
+    if (page != Page::recovery || tab != DiagnosticTab::history || process || test || pending || switchingDevice())
         return;
     const auto action = confirmation;
     transition(true, 315);
@@ -562,12 +586,14 @@ void Panel::command(Control c) {
         change(page == Page::selectDevice ? Page::mixer : Page::selectDevice);
         break;
     case Action::device: {
-        if (v < 0 || v >= int(hardware.size()) || process)
+        if (v < 0 || v >= int(hardware.size()) || process || changingHardware)
             break;
         auto id = hardware[v].id;
         wantInput = false;
         if (!sameDevice(id, selected.id)) {
             selected = {};
+            singleAsio = false;
+            badge.clear();
             audio.bind({});
             knob = 0;
             capture = outputActive = false;
@@ -578,12 +604,17 @@ void Panel::command(Control c) {
     }
     case Action::input:
     case Action::output:
-        wantInput = a == Action::input;
-        if (wantInput != input)
+        if (switchingDevice() || (a == Action::input ? !capture : !outputActive))
+            break;
+        if (wantInput != (a == Action::input)) {
+            wantInput = a == Action::input;
             scan();
+        }
         break;
     case Action::rate:
     case Action::bit: {
+        if (!canAdjust())
+            break;
         auto fmt = audio.format;
         auto target = a == Action::rate ? audio.choice(v, 0) : audio.choice(0, v);
         if (!target.rate || target == fmt)
@@ -601,6 +632,12 @@ void Panel::command(Control c) {
     case Action::asioBit:
     case Action::buffer:
     case Action::preset: {
+        if (!asioTarget())
+            break;
+        if (!ownsAsio(devices(), selected)) {
+            hardwareChanged(100);
+            break;
+        }
         int bits = a == Action::asioBit ? v : 0;
         int delay = a == Action::buffer ? v : 0;
         if (a == Action::preset) {
@@ -627,7 +664,7 @@ void Panel::command(Control c) {
         break;
     }
     case Action::mute:
-        if (!audio.mute())
+        if (canAdjust() && !audio.mute())
             notify(L"设备无法切换静音", true);
         break;
     case Action::levels:
@@ -669,7 +706,7 @@ void Panel::command(Control c) {
     case Action::restart:
     case Action::cycle:
     case Action::clearHistory:
-        if (page == Page::recovery && tab == DiagnosticTab::history && !process && !test) {
+        if (page == Page::recovery && tab == DiagnosticTab::history && !process && !test && !pending && !switchingDevice()) {
             transition(false, 315);
             confirmation = a;
             controls.clear();
@@ -724,7 +761,7 @@ void Panel::command(Control c) {
         startup = autoStart();
         break;
     case Action::automatic:
-        if (!automatic && (selected.id.empty() || !save(L"Device", selected.id))) {
+        if (!automatic && (switchingDevice() || selected.id.empty() || !save(L"Device", selected.id))) {
             notify(L"请先选择要恢复的设备", true);
             break;
         }
@@ -853,14 +890,13 @@ void Panel::refresh(bool force) {
 
 bool Panel::asioOutput() const {
     // BRAVO-HD reports a driver-wide stream, without a USB instance ID.
-    return asio.running() && !input && selected.bravoDriver &&
-           std::count_if(hardware.begin(), hardware.end(), [](const Device& d) { return d.bravoDriver; }) == 1;
+    return asio.running() && !input && asioTarget();
 }
 
 void Panel::resetMeter(bool failed) {
     meterFailed = failed;
     const bool direct = asioOutput();
-    const bool available = audio.metered(direct);
+    const bool available = !switchingDevice() && audio.metered(direct);
     flip.details = direct && (!available || failed);
     if (flip.details) {
         flip.stream = asio.stream;
@@ -884,7 +920,7 @@ void Panel::resetMeter(bool failed) {
 }
 
 void Panel::tickMeter() {
-    if (page != Page::mixer || !audio.metered(asioOutput()))
+    if (page != Page::mixer || switchingDevice() || !audio.metered(asioOutput()))
         return;
     float sample[2]{};
     auto hr = audio.peaks(sample);
@@ -942,6 +978,7 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
     int x = logical(GET_X_LPARAM(lp), dpi), y = logical(GET_Y_LPARAM(lp), dpi);
     switch (msg) {
     case WM_CREATE: {
+        selection.id = preferred();
         dpi = GetDpiForWindow(window);
         reducedMotion = motionDisabled();
         asio = readAsio();
@@ -1111,16 +1148,15 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (!hidden && wp == PBT_APMRESUMEAUTOMATIC) {
             verifyProgress = page == Page::recovery;
-            SetTimer(window, scanTimer, 1800, nullptr);
+            hardwareChanged(1800);
         }
         return TRUE;
     case WM_DEVICECHANGE:
         if (!hidden && wp == DBT_DEVNODES_CHANGED)
-            SetTimer(window, scanTimer, 800, nullptr);
+            hardwareChanged(800);
         return TRUE;
     case refreshHardware:
-        if (!hidden)
-            SetTimer(window, scanTimer, 400, nullptr);
+        hardwareChanged(400);
         return 0;
     case defaultChanged:
         if (!hidden && page == Page::recovery)
@@ -1233,6 +1269,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         int step = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1;
         if (page == Page::selectDevice) {
             listOffset = std::clamp(listOffset - step, 0, std::max(0, int(hardware.size()) - 6));
+            controls.clear();
+            hover = pressed = focus = {};
             InvalidateRect(window, nullptr, FALSE);
         } else if (hover && dragAction(hover.action)) {
             auto c = channel(hover.action);
