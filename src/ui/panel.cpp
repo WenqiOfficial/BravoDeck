@@ -4,7 +4,6 @@
 #include <atomic>
 #include <thread>
 #include <optional>
-#include <cmath>
 #include <dbt.h>
 #include <windowsx.h>
 
@@ -893,19 +892,25 @@ bool Panel::asioOutput() const {
     return asio.running() && !input && asioTarget();
 }
 
+void Panel::setMeterInterval(UINT ms) {
+    if (ms == meterInterval)
+        return;
+    if (!ms)
+        KillTimer(window, meterTimer);
+    else if (!SetTimer(window, meterTimer, ms, nullptr))
+        return;
+    meterInterval = ms;
+}
+
 void Panel::resetMeter(bool failed) {
     meterFailed = failed;
     const bool direct = asioOutput();
     const bool available = !switchingDevice() && audio.metered(direct);
     flip.details = direct && (!available || failed);
-    if (flip.details) {
+    if (flip.details)
         flip.stream = asio.stream;
-    } else {
-        for (int i = 0; i < 2; ++i) {
-            meter[i] = peak[i] = 0;
-            hold[i] = 0;
-        }
-    }
+    else
+        meter = {};
     const bool canFlip = page == Page::mixer && !reducedMotion && (flip.details || showMeter());
     if (canFlip && flip.moving() && SetTimer(window, flipTimer, 15, nullptr)) {
         flip.last = MeterFlip::Clock::now();
@@ -913,10 +918,7 @@ void Panel::resetMeter(bool failed) {
         KillTimer(window, flipTimer);
         flip.phase = double(flip.details);
     }
-    if (page == Page::mixer && available)
-        SetTimer(window, meterTimer, failed ? 700 : 100, nullptr);
-    else
-        KillTimer(window, meterTimer);
+    setMeterInterval(!hidden && page == Page::mixer && available ? (failed ? 700 : PeakMeter::activeMs) : 0);
 }
 
 void Panel::tickMeter() {
@@ -938,28 +940,11 @@ void Panel::tickMeter() {
         resetMeter();
         InvalidateRect(window, nullptr, FALSE);
     }
-    bool changed = false, moving = false;
-    auto now = GetTickCount64();
-    for (int i = 0; i < 2; ++i) {
-        float level = std::clamp(1.f + std::log10(std::max(.001f, sample[i])) / 3.f, 0.f, 1.f);
-        float previous = meter[i], high = peak[i];
-        meter[i] = std::max(level, previous - .048f);
-        if (level >= peak[i]) {
-            peak[i] = level;
-            hold[i] = now + 750;
-        } else if (now > hold[i])
-            peak[i] = std::max(level, high - .033f);
-        if (meter[i] > 0 || peak[i] > 0)
-            moving = true;
-        if (std::ceil(previous * 45) != std::ceil(meter[i] * 45) ||
-            std::round(high * 45) != std::round(peak[i] * 45))
-            changed = true;
-    }
-    if (changed && !flip.moving()) {
+    if (meter.update(sample[0], sample[1], PeakMeter::Clock::now()) && !flip.moving()) {
         RECT r = scaled(meterBars, dpi);
         InvalidateRect(window, &r, FALSE);
     }
-    SetTimer(window, meterTimer, moving ? 33 : 125, nullptr);
+    setMeterInterval(meter.interval());
 }
 
 Control Panel::hit(int x, int y) const {
@@ -1016,7 +1001,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         hidden = true;
         ShowWindow(window, SW_HIDE);
         stopMotion();
-        for (auto id : {monitorTimer, meterTimer, flipTimer, scanTimer, updateTimer})
+        setMeterInterval(0);
+        for (auto id : {monitorTimer, flipTimer, scanTimer, updateTimer})
             KillTimer(window, id);
         pending.reset();
         rescan = false;

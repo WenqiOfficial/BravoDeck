@@ -448,16 +448,32 @@ class Face {
         readout(showHz ? 0 : rate, bits);
         strip();
     }
-    void meters() {
-        gradient(55, 174, 319, 33, RGB(18, 22, 21), RGB(16, 20, 20));
+    void meters(bool barsOnly = false) {
+        // The flip and the bars share one bitmap. Only a previous bars-only
+        // paint has the right origin and background for incremental updates.
+        auto& cache = p.paintCache;
+        const bool reuse = barsOnly && cache.barsValid;
+        if (!reuse)
+            gradient(55, 174, 319, 33, RGB(18, 22, 21), RGB(16, 20, 20));
         for (int c = 0; c < 2; ++c) {
             int y = 177 + c * 16;
-            text(39, y - 4, 15, 18, c ? L"R" : L"L", 13, sub, DT_LEFT, 600, 1);
-            for (int i = 0; i < 45; ++i) {
+            if (!barsOnly)
+                text(39, y - 4, 15, 18, c ? L"R" : L"L", 13, sub, DT_LEFT, 600, 1);
+            const auto lights = p.meter.lights(c);
+            const auto changed = lights ^ cache.lights[c];
+            for (int i = 0; i < PeakMeter::segments; ++i) {
+                if (reuse && !(changed & (1ULL << i)))
+                    continue;
                 Color bright = i < 35 ? green : i < 42 ? RGB(251, 191, 75) : RGB(255, 92, 57);
-                bool lit = p.meter[c] * 45 > i || int(p.peak[c] * 45 + .5f) == i + 1;
+                bool lit = (lights & (1ULL << i)) != 0;
                 rect(57 + i * 7, y, 5, 11, lit ? bright : blend(glass, bright, .16));
             }
+            if (barsOnly)
+                cache.lights[c] = lights;
+        }
+        if (barsOnly) {
+            cache.barsValid = true;
+            return;
         }
         constexpr PCWSTR scale[]{L"-60", L"-48", L"-36", L"-24", L"-12", L"0"};
         for (int i = 0; i < 6; ++i)
@@ -1031,8 +1047,10 @@ class Face {
         case Part::knob:
             rect(dialArea.left, dialArea.top, dialArea.right - dialArea.left, dialArea.bottom - dialArea.top, face);
             return dial();
-        case Part::meters: return meters();
-        case Part::strip: return strip();
+        case Part::meters: return meters(true);
+        case Part::strip:
+            p.paintCache.barsValid = false;
+            return strip();
         case Part::score: return scoreDisplay();
         case Part::update: return updateLight();
         case Part::full: break;
@@ -1141,6 +1159,7 @@ void PaintCache::clear() {
         DeleteObject(strip);
     dc = nullptr;
     strip = nullptr;
+    barsValid = false;
     for (const auto& [key, font] : fonts)
         DeleteObject(font);
     fonts.clear();

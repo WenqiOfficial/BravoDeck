@@ -28,7 +28,11 @@ BRAVO-HD 运行状态缺少 USB 实例 ID。仅当连接一台使用原厂驱动
 
 WM_DEVICECHANGE 和 IMMNotificationClient 的设备变更通知到达时，立即撤销未完成的点击、试听和恢复确认，再合并通知并后台扫描。工作线程独立初始化 COM，只探测当前方向的格式。面板重新绑定时核对完整实例、端点和方向。若同一方向匹配到多个活动端点，保留未知状态。写入共享格式前再次查找对应活动端点。扫描期间的新请求合并到下一轮，过期结果不用于切换设备。
 
-音量变化由 IAudioEndpointVolumeCallback 通知。可见时每 700 ms 读取 ASIO 状态，回调注册失败时同时读取音量。每 7 秒校对一次共享格式、音量、驱动路径与偏好。电平表在有信号时约 30 Hz 采样，安静时降至 8 Hz，仅在显示段变化时重绘。峰值保持 750 ms。ASIO 直出且缺少硬件峰值表时暂停电平采样。面板复用字体、内存 DC 与翻板位图，在 DPI 或显示环境变化时重建缓存。
+音量变化由 IAudioEndpointVolumeCallback 通知。可见时每 700 ms 读取 ASIO 状态，回调注册失败时同时读取音量。每 7 秒校对一次共享格式、音量、驱动路径与偏好。面板复用字体、内存 DC 与翻板位图，在 DPI 或显示环境变化时重建缓存。
+
+电平表使用 [Windows 逐声道峰值](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudiometerinformation-getchannelspeakvalues)。`PeakMeter` 以单调时钟计算灯条和峰值点的位置，分别按 75 和 40 dB/s 回落。峰值点在回落前保持 750 ms。主面板和 Mini Deck 共用计时器，灯条活动、仅余峰值点、静默三种状态分别请求 15、30、125 ms。切走页面、隐藏或进入无硬件峰值表的 ASIO 直出时停表。
+
+每声道的 45 个灯位用一个 64 位掩码表示。可见灯位变化才申请局部重绘。翻板位图保留上次局部绘制的结果，再次使用时只更新不同的灯格。翻面或清空绘制缓存后，下一次局部绘制重建底色与全部灯格。详见[电平表选型与验证](metering.md)。
 
 ## 检查与下载更新
 
