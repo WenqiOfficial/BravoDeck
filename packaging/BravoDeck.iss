@@ -8,6 +8,13 @@ AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}.0
 AppSupportURL=https://github.com/WenqiOfficial/BravoDeck/issues
 DefaultDirName={autopf}\BravoDeck
+AppendDefaultDirName=no
+DirExistsWarning=no
+AllowUNCPath=no
+AllowNetworkDrive=no
+; Rebuild our complete inventory on upgrade. Do not inherit pre-0.7.1
+; unconditional file deletion or --exit actions from the old uninstall log.
+UninstallLogMode=overwrite
 DefaultGroupName=BravoDeck
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -30,7 +37,6 @@ WizardSizePercent=110,100
 CloseApplications=no
 RestartApplications=no
 SetupMutex=Local\BravoDeck.Setup
-AppMutex={code:UninstallMutexes}
 
 [Messages]
 SetupWindowTitle=BravoDeck 安装程序
@@ -90,6 +96,15 @@ StatusCreateRegistryEntries=正在保存安装信息…
 StatusSavingUninstall=正在保存卸载信息…
 StatusRunProgram=正在完成安装…
 StatusRollback=正在撤销更改…
+UninstallAppTitle=卸载 BravoDeck
+UninstallAppFullTitle=卸载 BravoDeck
+ConfirmUninstall=确定卸载 BravoDeck 吗？%n%n声卡驱动会保留。
+UninstallStatusLabel=正在卸载 BravoDeck…
+StatusUninstalling=正在移除程序文件…
+UninstallProgram=卸载 BravoDeck
+UninstalledAll=BravoDeck 已卸载。声卡驱动已保留。
+UninstalledMost=部分文件未能移除，已保留在原位置。
+UninstalledAndNeedsRestart=需要重启 Windows 才能完成卸载。现在重启吗？
 PrivilegesRequiredOverrideTitle=安装 BravoDeck
 PrivilegesRequiredOverrideInstruction=为谁安装 BravoDeck？
 PrivilegesRequiredOverrideText2=下一步可以选择安装位置。
@@ -98,17 +113,12 @@ PrivilegesRequiredOverrideAllUsers=为所有用户安装(&A)%n所有账户均可
 
 [Files]
 Source: "..\resources\BravoDeck.ico"; Flags: dontcopy
-Source: "{#AppExe}"; DestDir: "{app}"; Flags: replacesameversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-
-[Icons]
-Name: "{autoprograms}\BravoDeck"; Filename: "{app}\BravoDeck.exe"
+; Removal is by verified handle only. Never remove files merely by name.
+Source: "{#AppExe}"; DestDir: "{app}"; Flags: replacesameversion uninsneveruninstall
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall
 
 [Run]
 Filename: "{app}\BravoDeck.exe"; Parameters: "{code:LaunchParameters}"; Description: "启动 BravoDeck"; Flags: nowait postinstall skipifsilent
-
-[UninstallRun]
-Filename: "{app}\BravoDeck.exe"; Parameters: "--exit"; Flags: runhidden skipifdoesntexist; RunOnceId: "QuitBravoDeck"
 
 [Code]
 const
@@ -123,7 +133,8 @@ type
 
 var
   Mode: TInstallMode;
-  PreviousVersion: String;
+  PreviousVersion, PreviousShortcut: String;
+  ShortcutCreated: Boolean;
 
 function GetWindowThreadProcessId(Wnd: HWND; var PID: Cardinal): Cardinal;
   external 'GetWindowThreadProcessId@user32.dll stdcall';
@@ -137,33 +148,21 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
-{ Preserve the old uninstall guard without blocking Setup before wpReady. }
-function UninstallMutexes(Param: String): String;
-begin
-  if IsUninstaller then
-    Result := 'Local\BravoDeck.Tray,Local\BravoDeck.Panel'
-  else
-    Result := '';
-end;
+#include "Ownership.iss"
 
 procedure DetectInstall;
 var
-  Dir, RegisteredDir, Exe: String;
+  Dir, RegisteredDir: String;
   Installed, Package: Int64;
   Comparison: Integer;
 begin
   Mode := imNew;
   PreviousVersion := '';
   Dir := AddBackslash(WizardDirValue);
-  Exe := Dir + 'BravoDeck.exe';
-  if not GetPackedVersion(Exe, Installed) then begin
-    { An installation with a missing or damaged EXE can be repaired in place. }
-    if not RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', RegisteredDir) or
-       (CompareText(AddBackslash(RegisteredDir), Dir) <> 0) or
-       not RegQueryStringValue(HKA, UninstallKey, 'DisplayVersion', PreviousVersion) or
-       not StrToVersion(PreviousVersion, Installed) then
-      Exit;
-  end;
+  if not RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', RegisteredDir) or
+     (CompareText(AddBackslash(RegisteredDir), Dir) <> 0) or
+     not RegQueryStringValue(HKA, UninstallKey, 'DisplayVersion', PreviousVersion) or
+     not StrToVersion(PreviousVersion, Installed) then Exit;
   PreviousVersion := VersionToStr(Installed);
   if Copy(PreviousVersion, Length(PreviousVersion) - 1, 2) = '.0' then
     Delete(PreviousVersion, Length(PreviousVersion) - 1, 2);
@@ -224,7 +223,10 @@ var
   Exe: String;
   FileCheck: TFileStream;
 begin
-  Result := '';
+  Result := ValidateDestination(ExpandConstant('{app}'));
+  if Result <> '' then Exit;
+  { Inno recreates the uninstall key before ssPostInstall. }
+  PreviousShortcut := Registered('ShortcutStamp');
   DetectInstall;
   if Mode = imNewer then begin
     Result := '已安装 BravoDeck ' + PreviousVersion + '，无法覆盖为较早版本 {#AppVersion}。';
@@ -240,17 +242,10 @@ begin
     { Also catches an active recovery worker or a second logged-in session. }
     FileCheck := TFileStream.Create(Exe, fmOpenReadWrite or fmShareExclusive);
     FileCheck.Free;
+    Result := ValidateDestination(ExpandConstant('{app}'));
   except
     Result := '无法替换 BravoDeck.exe。请确认文件未被占用，且安装目录可写。';
   end;
 end;
 
-procedure CurUninstallStepChanged(Step: TUninstallStep);
-var
-  RunKey, Command: String;
-begin
-  RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
-  if (Step = usUninstall) and RegQueryStringValue(HKCU, RunKey, 'BravoDeck', Command) then
-    if CompareText(Command, ExpandConstant('"{app}\BravoDeck.exe" --tray')) = 0 then
-      RegDeleteValue(HKCU, RunKey, 'BravoDeck');
-end;
+#include "Uninstall.iss"

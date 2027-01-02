@@ -4,7 +4,7 @@ const
   BodyFont = 'Microsoft YaHei UI';
 
 var
-  Heading, Subtitle, Notice, LocationLabel, PreparingStatus: TNewStaticText;
+  Heading, Subtitle, Notice, LocationLabel, PreparingStatus, PathHint: TNewStaticText;
   InstalledPath: TNewEdit;
   ChoseDirectory: Boolean;
 
@@ -20,15 +20,24 @@ begin
   Result.SetBounds(X, ScaleY(Y), W, ScaleY(H));
 end;
 
-procedure CreateBanner(W, H, Margin: Integer);
+function ExtractIcon(Instance: THandle; Path: String; Index: Cardinal): THandle;
+  external 'ExtractIconW@shell32.dll stdcall';
+function DrawIcon(DC: THandle; X, Y: Integer; Icon: THandle; W, H, Frame: Integer;
+  Brush: THandle; Flags: Cardinal): Boolean;
+  external 'DrawIconEx@user32.dll stdcall';
+function ReleaseIcon(Icon: THandle): Boolean;
+  external 'DestroyIcon@user32.dll stdcall';
+
+procedure CreateBanner(Form: TSetupForm; W, H, Margin: Integer);
 var
   Banner: TPanel;
   Logo, Wave: TBitmapImage;
+  Icon: THandle;
   I, X, Y, A: Integer;
   Levels: TArrayOfInteger;
 begin
-  Banner := TPanel.Create(WizardForm);
-  Banner.Parent := WizardForm;
+  Banner := TPanel.Create(Form);
+  Banner.Parent := Form;
   Banner.StyleElements := [];
   Banner.BevelOuter := bvNone;
   Banner.Color := BannerColor;
@@ -38,8 +47,21 @@ begin
   Logo.Parent := Banner;
   Logo.SetBounds(Margin, (H - ScaleY(52)) div 2, ScaleY(52), ScaleY(52));
   Logo.Stretch := True;
-  ExtractTemporaryFile('BravoDeck.ico');
-  InitializeBitmapImageFromIcon(Logo, ExpandConstant('{tmp}\BravoDeck.ico'), BannerColor, [64, 128, 256]);
+  if IsUninstaller then begin
+    Logo.Bitmap.Width := Logo.Width;
+    Logo.Bitmap.Height := Logo.Height;
+    Logo.Bitmap.Canvas.Brush.Color := BannerColor;
+    Logo.Bitmap.Canvas.Pen.Color := BannerColor;
+    Logo.Bitmap.Canvas.Rectangle(0, 0, Logo.Width, Logo.Height);
+    Icon := ExtractIcon(0, ExpandConstant('{uninstallexe}'), 0);
+    if Icon > 1 then begin
+      DrawIcon(Logo.Bitmap.Canvas.Handle, 0, 0, Icon, Logo.Width, Logo.Height, 0, 0, 3);
+      ReleaseIcon(Icon);
+    end;
+  end else begin
+    ExtractTemporaryFile('BravoDeck.ico');
+    InitializeBitmapImageFromIcon(Logo, ExpandConstant('{tmp}\BravoDeck.ico'), BannerColor, [64, 128, 256]);
+  end;
 
   X := Logo.Left + Logo.Width + ScaleX(16);
   Heading := CaptionAt(Banner, X, 18, W - X - ScaleX(160), 34, 16);
@@ -86,6 +108,95 @@ begin
   Button.SetBounds(Right - ScaleX(100), Top, ScaleX(100), ScaleY(32));
 end;
 
+function PathCompact(DC: THandle; Path: String; Width: Cardinal): Boolean;
+  external 'PathCompactPathW@shlwapi.dll stdcall';
+function EditDC(Wnd: HWND): THandle;
+  external 'GetDC@user32.dll stdcall';
+function RestoreDC(Wnd: HWND; DC: THandle): Integer;
+  external 'ReleaseDC@user32.dll stdcall';
+function PickFont(DC, Font: THandle): THandle;
+  external 'SelectObject@gdi32.dll stdcall';
+
+procedure ShowLocation(Sender: TObject);
+var
+  Edit: TNewEdit;
+  Text: String;
+  DC, Font: THandle;
+begin
+  Edit := TNewEdit(Sender);
+  Text := Edit.Hint;
+  DC := EditDC(Edit.Handle);
+  if DC <> 0 then begin
+    Font := PickFont(DC, SendMessage(Edit.Handle, $0031, 0, 0)); { WM_GETFONT }
+    try
+      { Leave space for the edit's inner margins. Keep the full path for copying. }
+      if PathCompact(DC, Text, Edit.ClientWidth - ScaleX(14)) then
+        SetLength(Text, Pos(#0, Text + #0) - 1);
+    finally
+      PickFont(DC, Font);
+      RestoreDC(Edit.Handle, DC);
+    end;
+  end;
+  Edit.Text := Text;
+end;
+
+procedure ExpandLocation(Sender: TObject);
+begin
+  TNewEdit(Sender).Text := TNewEdit(Sender).Hint;
+end;
+
+procedure SetLocation(Edit: TNewEdit; Dir: String);
+begin
+  Edit.Hint := Dir;
+  Edit.ShowHint := True;
+  Edit.OnEnter := @ExpandLocation;
+  Edit.OnExit := @ShowLocation;
+  ShowLocation(Edit);
+end;
+
+procedure PathChanged(Sender: TObject);
+var
+  Dir, Target: String;
+begin
+  Dir := WizardDirValue;
+  Target := DedicatedDir(Dir);
+  if CompareText(Dir, Target) = 0 then begin
+    PathHint.Caption := '';
+    WizardForm.DiskSpaceLabel.Top := ScaleY(105);
+  end else begin
+    if Length(Target) > 44 then
+      PathHint.Caption := '将在所选位置的 BravoDeck 子文件夹中安装。'
+    else PathHint.Caption := '将安装到  ' + Target;
+    WizardForm.DiskSpaceLabel.Top := ScaleY(133);
+  end;
+end;
+
+procedure BrowseDirectory(Sender: TObject);
+var
+  Path: String;
+begin
+  Path := WizardDirValue;
+  if BrowseForFolder('选择安装位置', Path, True) then
+    WizardForm.DirEdit.Text := DedicatedDir(Path);
+end;
+
+function NextButtonClick(PageID: Integer): Boolean;
+var
+  Dir, Error: String;
+begin
+  Result := True;
+  if PageID <> wpSelectDir then Exit;
+  Dir := WizardDirValue;
+  if not RegKeyExists(HKA, UninstallKey) then Dir := DedicatedDir(Dir);
+  Error := ValidateDestination(Dir);
+  Result := Error = '';
+  if Result then WizardForm.DirEdit.Text := Dir
+  else begin
+    Log(Error);
+    if not WizardSilent then MsgBox(Error, mbError, MB_OK);
+  end;
+end;
+
 procedure InitializeWizard;
 var
   W, H, Margin, Top, Bottom, Body, Line: Integer;
@@ -104,7 +215,7 @@ begin
     OuterNotebook.SetBounds(0, Top, W, Bottom - Top);
     InnerNotebook.SetBounds(Margin, 0, Body, Bottom - Top);
     Bevel.Top := Bottom;
-    CreateBanner(W, Top, Margin);
+    CreateBanner(WizardForm, W, Top, Margin);
 
     Line := Bottom + ScaleY(16);
     SetupButton(CancelButton, W - Margin, Line);
@@ -122,7 +233,11 @@ begin
     SetupButton(DirBrowseButton, Body, ScaleY(56));
     DirEdit.SetBounds(0, 0, DirBrowseButton.Left - ScaleX(10), ScaleY(30));
     DirEdit.Top := DirBrowseButton.Top + (DirBrowseButton.Height - DirEdit.Height) div 2;
+    PathHint := CaptionAt(SelectDirPage, 0, 97, Body, 33, 10);
+    DirBrowseButton.OnClick := @BrowseDirectory;
+    DirEdit.OnChange := @PathChanged;
     DiskSpaceLabel.SetBounds(0, ScaleY(105), Body, ScaleY(24));
+    PathChanged(nil);
     DiskSpaceLabel.Font.Name := BodyFont;
     DiskSpaceLabel.Font.Size := 10;
 
@@ -181,7 +296,7 @@ begin
   if Mode = imUpdate then
     Subtitle.Caption := '版本 ' + PreviousVersion + '   →   {#AppVersion}';
   LocationLabel.Caption := '安装位置  ·  ' + ScopeText;
-  InstalledPath.Text := WizardDirValue;
+  SetLocation(InstalledPath, WizardDirValue);
   WizardForm.NextButton.Caption := Operation;
   case Mode of
     imNew:
@@ -244,7 +359,9 @@ begin
       NoRadio.SetBounds(Margin, ScaleY(114), Body, ScaleY(24));
       NoRadio.Checked := True;
     end else begin
-      if Mode = imNew then
+      if (Mode = imNew) and not ShortcutCreated then
+        FinishedLabel.Caption := '已安装。请在安装目录中打开 BravoDeck.exe。'
+      else if Mode = imNew then
         FinishedLabel.Caption := 'BravoDeck 已安装，可从开始菜单打开。'
       else
         FinishedLabel.Caption := 'BravoDeck 已' + Operation + '，你的设置已保留。';
