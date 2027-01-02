@@ -68,9 +68,75 @@ int main() {
     recheck = out;
     recheck.progress.state = PlaybackState::advancing;
     CHECK(!sameStalledOutput(out, recheck) && checkedRecoveryResult(recheck) == ERROR_SUCCESS);
+    for (const auto state : {PlaybackState::unchecked, PlaybackState::busy, PlaybackState::unknown}) {
+        recheck.progress.state = state;
+        CHECK(checkedRecoveryResult(recheck) == playbackUnverified);
+        CHECK(!sameStalledOutput(out, recheck));
+    }
     CHECK(!shouldAutoRestart(device, out.state, 0, [](const wstring&) { return true; }));
     CHECK(status().stalled && !status().ready && status().advice.find(L"重置 USB") != wstring::npos);
     CHECK(status().text().find(L"19200 帧未消耗") != wstring::npos);
+    // Reconnection and clock progress are independent. Only the explicit
+    // review may replace the right column; a passive scan must not erase it.
+    RecoveryReview review;
+    auto before = status();
+    before.time = L"23:59:58";
+    review.begin(device, RecoveryMode::restart, before);
+    CHECK(review.stage == ReviewStage::reconnecting && review.check(device.id, playbackStalled));
+    CHECK(!review.check(device.id));
+    review.finish(device.id, device, before);
+    CHECK(review.stage == ReviewStage::done && review.after.progress == PlaybackState::stalled);
+    CHECK(wstring(review.advice).find(L"重置 USB") != wstring::npos);
+    recheck.progress = {PlaybackState::advancing};
+    recheck.format = {48000, 24, 2};
+    auto passing = diagnose(device, recheck, asio, L"");
+    passing.time = L"00:00:01";
+    review.finish(device.id, device, passing);
+    CHECK(review.after.progress == PlaybackState::stalled);
+    CHECK(review.check(device.id));
+    review.finish(device.id, device, passing);
+    CHECK(wstring(review.headline) == L"播放时钟已恢复" && review.before.time == before.time);
+    CHECK(review.after.time == passing.time && review.before.format == ready.format && review.after.format == passing.format);
+    CHECK(review.check(device.id));
+    review.finish(device.id, {}, diagnose({}, {}, asio, L"", true));
+    CHECK(wstring(review.after.connection) == L"已断开" && review.after.format.empty());
+    CHECK(review.check(device.id));
+    review.finish(device.id, device, passing);
+    CHECK(review.before.progress == PlaybackState::stalled && review.after.progress == PlaybackState::advancing);
+    auto other = device;
+    other.id += L"-second";
+    CHECK(review.check(device.id));
+    review.finish(device.id, other, passing);
+    CHECK(review.stage == ReviewStage::none && review.target.empty());
+    review.begin(device, RecoveryMode::restart, ready);
+    CHECK(!review.check(other.id) && review.stage == ReviewStage::none);
+    for (DWORD error : {ERROR_SUCCESS_REBOOT_REQUIRED, ERROR_CANCELLED, ERROR_NOT_READY, ERROR_ACCESS_DENIED, ERROR_BUSY}) {
+        review.begin(device, RecoveryMode::restart, before);
+        CHECK(!review.check(device.id, error) && review.stage == ReviewStage::none);
+    }
+    review.begin(device, RecoveryMode::cycle, ready);
+    CHECK(review.check(device.id, playbackUnverified));
+    review.finish(device.id, device, before);
+    CHECK(wstring(review.advice).find(L"重置 USB") == wstring::npos);
+    CHECK(review.check(device.id));
+    review.finish(device.id, device, passing);
+    CHECK(wstring(review.headline) == L"播放时钟正常");
+    for (int reason = 0; reason < 5; ++reason) {
+        auto blocked = recheck;
+        auto driver = asio;
+        if (reason == 0) driver.state = 4;
+        if (reason == 1) blocked.sessions.recording = Activity::playing;
+        if (reason == 2) blocked.progress.state = PlaybackState::busy;
+        if (reason == 3) blocked.sessions.playback = Activity::unknown;
+        if (reason == 4) driver.state = -1;
+        CHECK(review.check(device.id));
+        review.finish(device.id, device, diagnose(device, blocked, driver, L""));
+        CHECK(review.after.progress != PlaybackState::advancing && wstring(review.headline) == L"已连接，时钟待确认");
+        CHECK(wstring(review.advice).find(L"重新检查") != wstring::npos);
+    }
+    CHECK(review.check(device.id));
+    review.finish(device.id, device, {});
+    CHECK(review.stage == ReviewStage::done && review.after.time.empty() && review.check(device.id));
     CHECK(status().text().find(L"PRIVATE") == wstring::npos);
     CHECK(oneClock.sample(1016, 19200, 0, 1016) == PlaybackState::unknown);
     CHECK(noHardware.sample(1016, 19200, 0, std::nullopt) == PlaybackState::unknown);

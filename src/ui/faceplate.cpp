@@ -118,6 +118,7 @@ wstring recoveryResult(DWORD code) {
     switch (code) {
     case ERROR_SUCCESS: return L"输出设备已就绪";
     case playbackStalled: return L"播放仍停滞";
+    case playbackUnverified: return L"已连接 · 待复查";
     case ERROR_NOT_READY: return L"设备连接超时";
     case ERROR_NOT_FOUND: return L"未找到设备或端口";
     case ERROR_ACCESS_DENIED: return L"权限不足";
@@ -976,7 +977,49 @@ class Face {
         key(Action::audition, 398, 418, 154, 40, L"右声道", int(Side::right), false, ready);
     }
 
+    void reviewPage() {
+        const auto& r = p.review;
+        const bool done = r.stage == ReviewStage::done;
+        const bool advancing = r.after.progress == PlaybackState::advancing;
+        const bool stalled = r.after.progress == PlaybackState::stalled;
+        const bool disconnected = done && p.offline();
+        const bool options = stalled && !disconnected && r.mode == RecoveryMode::restart && p.selected.isSk02();
+        well(24, 120, 528, 236, glass);
+        led(47, 146, advancing && !disconnected ? green : amber, true);
+        text(64, 124, 330, 44, disconnected ? L"所选设备已断开" : r.headline, 17, paper, DT_LEFT, 700);
+        text(394, 126, 138, 40, r.mode == RecoveryMode::cycle ? L"重置 USB 端口" : L"重启音频接口", 13, sub, DT_RIGHT);
+        rect(44, 171, 488, 1, rim);
+        rect(349, 188, 1, 147, rim);
+        text(44, 204, 115, 25, L"检查时间", 13, sub);
+        text(44, 239, 115, 29, L"输出设备", 13, sub);
+        text(44, 274, 115, 29, L"共享格式", 13, sub);
+        text(44, 309, 115, 29, L"播放时钟", 13, sub);
+        auto column = [&](int x, const RecoveryReading& value, bool current) {
+            text(x, 177, 180, 29, current ? L"操作后" : L"操作前", 14, current ? amber : paper, DT_CENTER, 700);
+            text(x, 204, 180, 25, value.time.empty() ? L"—" : value.time, 14, sub, DT_CENTER, 500, 1);
+            text(x, 239, 180, 29, value.connection, 14, paper, DT_CENTER);
+            const bool changed = current && !r.before.format.empty() && !value.format.empty() &&
+                                 r.before.format != value.format;
+            text(x, 274, 180, 29, value.format.empty() ? L"—" : value.format, 14, changed ? amber : paper, DT_CENTER);
+            const auto color = value.progress == PlaybackState::advancing ? green :
+                               value.progress == PlaybackState::stalled ? amber : sub;
+            text(x, 309, 180, 29, value.clock, 15, color, DT_CENTER, 700);
+        };
+        column(165, r.before, false);
+        column(354, r.after, true);
+        if (done) {
+            rect(25, 377, 3, 18, amber);
+            text(40, 365, 511, 42, disconnected ? L"请重新连接所选设备后再检查。" : r.advice, 14, paper);
+        }
+        key(Action::recoveryOptions, 24, 418, 256, 40, L"恢复选项", 0, options, done);
+        key(Action::refreshCheck, 296, 418, 256, 40, L"重新检查", 0, !options, done && !p.pending && !p.process);
+    }
+
     void historyPage() {
+        if (p.review.stage != ReviewStage::none) {
+            reviewPage();
+            return;
+        }
         const bool idle = !p.test && !p.process && !p.pending && !p.switchingDevice();
         const auto& records = p.history.events;
         const bool empty = !records.front().time.dwHighDateTime;

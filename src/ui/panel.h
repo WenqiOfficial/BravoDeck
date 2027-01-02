@@ -61,6 +61,7 @@ enum class Action
     recovery,
     diagnosticTab,
     refreshCheck,
+    recoveryOptions,
     audition,
     stopTest,
     copyReport,
@@ -193,6 +194,7 @@ struct Panel {
     Job job{};
     DiagnosticTab tab{DiagnosticTab::status};
     Diagnosis diagnosis;
+    RecoveryReview review;
     RecoveryHistory history;
     bool historyReadable{};
     Action confirmation{Action::none};
@@ -231,6 +233,7 @@ struct Panel {
     void savePosition();
     void retryScan();
     void finishScan();
+    void finishReview();
     void change(Page target);
     void syncUpdateIndicator();
     void setUpdateState(updates::State state, DWORD remote);

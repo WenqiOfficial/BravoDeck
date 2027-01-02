@@ -276,7 +276,10 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             cacheMenu(hwnd, unpackFormat(DWORD(wp)));
         return 0;
     case jobFinished:
-        if (!lp && wp == playbackStalled)
+        if (wp == playbackUnverified)
+            trayIcon(hwnd, NIM_MODIFY, lp ? L"设备已连接，播放时钟待复查。记录未保存。" :
+                                           L"设备已连接，请在「诊断与恢复」中复查播放时钟。");
+        else if (!lp && wp == playbackStalled)
             trayIcon(hwnd, NIM_MODIFY, L"播放仍停滞，请打开「诊断与恢复」检查设备。");
         else
             trayIcon(hwnd, NIM_MODIFY, lp ? (wp ? L"设备恢复失败，记录未保存。" : L"输出设备已就绪，记录未保存。")
@@ -351,6 +354,10 @@ LRESULT CALLBACK resident(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             checkJob = nullptr;
             if (code == playbackStalled)
                 trayIcon(hwnd, NIM_MODIFY, L"SK02 播放停滞。请暂停播放并调低耳放音量，在「诊断与恢复」中重置 USB 端口。");
+            else if (code == playbackUnverified || code == unverifiedAndHistoryFailed)
+                trayIcon(hwnd, NIM_MODIFY, code == playbackUnverified ?
+                         L"设备已连接，请在「诊断与恢复」中复查播放时钟。" :
+                         L"设备已连接，播放时钟待复查。记录未保存。");
             else if (code == ERROR_SUCCESS_REBOOT_REQUIRED)
                 trayIcon(hwnd, NIM_MODIFY, L"请重启 Windows 完成设备恢复（3010）。");
             else if (code == historyWriteFailed)
