@@ -11,28 +11,7 @@ $iscc = Join-Path $build 'inno/tools/ISCC.exe'
 $app = Get-Item (Join-Path $build 'Release/BravoDeck.exe')
 $version = $app.VersionInfo.ProductVersion.Trim()
 $id = [guid]::NewGuid().ToString('D')
-# Hosted workspaces can sit behind a junction. The positive cases must start
-# on an ordinary local path, with a separate junction for the rejection case.
-function Test-PlainBase([IO.DirectoryInfo]$Dir) {
-    if ([IO.DriveInfo]::new($Dir.Root.Name).DriveType -ne 'Fixed') {
-        Write-Host "Not a fixed drive: $($Dir.Root)"
-        return $false
-    }
-    while ($Dir.Parent) {
-        if (!$Dir.Exists -or ($Dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            Write-Host "Unsuitable fixture ancestor: $Dir ($($Dir.Attributes))"
-            return $false
-        }
-        $Dir = $Dir.Parent
-    }
-    return $true
-}
-$base = $build
-if (!(Test-PlainBase $base)) {
-    $base = [Environment]::GetFolderPath('LocalApplicationData')
-    if (!$base -or !(Test-PlainBase $base)) { throw 'No ordinary local fixture directory' }
-}
-$root = Join-Path $base "installer-$id"
+$root = Join-Path $build "installer-$id"
 $hive = if ($AllUsers) { 'HKLM:' } else { 'HKCU:' }
 $scope = if ($AllUsers) { '/ALLUSERS' } else { '/CURRENTUSER' }
 $key = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\{$id}_is1"
@@ -54,6 +33,11 @@ foreach ($file in Get-ChildItem "$source\packaging" -Filter '*.iss') {
     $text = $text.Replace('Software\BravoDeck',"Software\BravoDeck.Test.$id")
     $text = $text.Replace('Software\Microsoft\Windows\CurrentVersion\Run',"Software\BravoDeck.Test.$id\Run")
     $text = $text -replace '(?s)\[Run\].*?\[Code\]', '[Code]'
+    if ($file.Name -eq 'Ownership.iss') {
+        $text = $text.Replace('if (Length(Dir) < 4)', "Log('Check ' + Dir + ' length ' + IntToStr(Length(Dir)) + ' drive type ' + IntToStr(DriveType(Copy(Dir, 1, 3)))); if (Length(Dir) < 4)")
+        $text = $text.Replace('Attr := PathAttributes(Path);', "Attr := PathAttributes(Path); Log('Path ' + Path + ' attributes ' + IntToStr(Attr) + ' last error ' + IntToStr(DLLGetLastError));")
+        $text = $text.Replace('if not PlainDirectory(Dir) then Exit;', "Log('Destination ' + Dir + ' dedicated ' + DedicatedDir(Dir)); if not PlainDirectory(Dir) then Exit;")
+    }
     if ($text -match '9164F24D|\[Run\]|\[UninstallRun\]|\{autoprograms\}|CurrentVersion\\Run|BravoDeck\.Resident|BravoDeck\.Panel') {
         throw 'Isolation failed'
     }
@@ -79,8 +63,7 @@ function Invoke-Fixture([string]$Target, [string]$Name, [switch]$Reject, [switch
     Assert-True ($exe.StartsWith("$root\") -and $Target.StartsWith("$root\")) 'Outside test tree'
     $result = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if (($result.ExitCode -eq 0) -eq $Reject.IsPresent) {
-        Write-Host "Unexpected result for $scope $Target"
-        Get-Content -LiteralPath $log -Tail 16
+        Get-Content -LiteralPath $log -Tail 22
         throw "$Name returned $($result.ExitCode) in $root"
     }
     Write-Host "PASS $Name"
