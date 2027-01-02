@@ -32,6 +32,11 @@ jobs:
           } else {
             ./scripts/package.ps1
           }
+      - name: Check installer ownership in both scopes
+        shell: pwsh
+        run: |
+          ./tests/installer.ps1
+          ./tests/installer.ps1 -AllUsers
       - uses: actions/upload-artifact@v7
         with:
           name: BravoDeck-Windows-x64
