@@ -11,7 +11,28 @@ $iscc = Join-Path $build 'inno/tools/ISCC.exe'
 $app = Get-Item (Join-Path $build 'Release/BravoDeck.exe')
 $version = $app.VersionInfo.ProductVersion.Trim()
 $id = [guid]::NewGuid().ToString('D')
-$root = Join-Path $build "installer-$id"
+# Hosted workspaces can sit behind a junction. The positive cases must start
+# on an ordinary local path, with a separate junction for the rejection case.
+function Test-PlainBase([IO.DirectoryInfo]$Dir) {
+    if ([IO.DriveInfo]::new($Dir.Root.Name).DriveType -ne 'Fixed') {
+        Write-Host "Not a fixed drive: $($Dir.Root)"
+        return $false
+    }
+    while ($Dir.Parent) {
+        if (!$Dir.Exists -or ($Dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Write-Host "Unsuitable fixture ancestor: $Dir ($($Dir.Attributes))"
+            return $false
+        }
+        $Dir = $Dir.Parent
+    }
+    return $true
+}
+$base = $build
+if (!(Test-PlainBase $base)) {
+    $base = [Environment]::GetFolderPath('LocalApplicationData')
+    if (!$base -or !(Test-PlainBase $base)) { throw 'No ordinary local fixture directory' }
+}
+$root = Join-Path $base "installer-$id"
 $hive = if ($AllUsers) { 'HKLM:' } else { 'HKCU:' }
 $scope = if ($AllUsers) { '/ALLUSERS' } else { '/CURRENTUSER' }
 $key = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\{$id}_is1"
@@ -58,7 +79,8 @@ function Invoke-Fixture([string]$Target, [string]$Name, [switch]$Reject, [switch
     Assert-True ($exe.StartsWith("$root\") -and $Target.StartsWith("$root\")) 'Outside test tree'
     $result = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if (($result.ExitCode -eq 0) -eq $Reject.IsPresent) {
-        Get-Content -LiteralPath $log -Tail 10
+        Write-Host "Unexpected result for $scope $Target"
+        Get-Content -LiteralPath $log -Tail 16
         throw "$Name returned $($result.ExitCode) in $root"
     }
     Write-Host "PASS $Name"
