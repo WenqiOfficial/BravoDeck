@@ -17,7 +17,7 @@ $scope = if ($AllUsers) { '/ALLUSERS' } else { '/CURRENTUSER' }
 $key = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\{$id}_is1"
 $prefs = "HKCU:\Software\BravoDeck.Test.$id"
 $link = "$root\Menu\BravoDeck.lnk"
-$parent = "$root\音乐 tools"
+$parent = "$root\音乐 한국어 tools"
 $dir = "$parent\BravoDeck"
 $setup = "$root\Setup.exe"
 if ((Test-Path $key) -or (Test-Path $prefs) -or (Test-Path -LiteralPath $root)) { throw 'Fixture collision' }
@@ -33,11 +33,6 @@ foreach ($file in Get-ChildItem "$source\packaging" -Filter '*.iss') {
     $text = $text.Replace('Software\BravoDeck',"Software\BravoDeck.Test.$id")
     $text = $text.Replace('Software\Microsoft\Windows\CurrentVersion\Run',"Software\BravoDeck.Test.$id\Run")
     $text = $text -replace '(?s)\[Run\].*?\[Code\]', '[Code]'
-    if ($file.Name -eq 'Ownership.iss') {
-        $text = $text.Replace('if (Length(Dir) < 4)', "Log('Check ' + Dir + ' length ' + IntToStr(Length(Dir)) + ' drive type ' + IntToStr(DriveType(Copy(Dir, 1, 3)))); if (Length(Dir) < 4)")
-        $text = $text.Replace('Attr := PathAttributes(Path);', "Attr := PathAttributes(Path); Log('Path ' + Path + ' attributes ' + IntToStr(Attr) + ' last error ' + IntToStr(DLLGetLastError));")
-        $text = $text.Replace('if not PlainDirectory(Dir) then Exit;', "Log('Destination ' + Dir + ' dedicated ' + DedicatedDir(Dir)); if not PlainDirectory(Dir) then Exit;")
-    }
     if ($text -match '9164F24D|\[Run\]|\[UninstallRun\]|\{autoprograms\}|CurrentVersion\\Run|BravoDeck\.Resident|BravoDeck\.Panel') {
         throw 'Isolation failed'
     }
@@ -63,7 +58,7 @@ function Invoke-Fixture([string]$Target, [string]$Name, [switch]$Reject, [switch
     Assert-True ($exe.StartsWith("$root\") -and $Target.StartsWith("$root\")) 'Outside test tree'
     $result = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if (($result.ExitCode -eq 0) -eq $Reject.IsPresent) {
-        Get-Content -LiteralPath $log -Tail 22
+        Get-Content -LiteralPath $log -Tail 16
         throw "$Name returned $($result.ExitCode) in $root"
     }
     Write-Host "PASS $Name"

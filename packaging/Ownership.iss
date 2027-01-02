@@ -68,8 +68,11 @@ begin
     if N = 0 then N := Length(Dir) + 1;
     Part := Copy(Dir, 1, N - 1);
     Delete(Dir, 1, N);
-    if (Part = '') or (Part <> Trim(Part)) or (Pos(':', Part) > 0) or
-       (Pos('/', Part) > 0) or (Copy(Part, Length(Part), 1) = '.') then Exit;
+    { Trim in Inno 6.7.3 can round-trip through the system code page.
+      Check the original UTF-16 characters without rewriting the target. }
+    if Part = '' then Exit;
+    if (Part[1] <= ' ') or (Part[Length(Part)] <= ' ') or
+       (Part[Length(Part)] = '.') or (Pos(':', Part) > 0) or (Pos('/', Part) > 0) then Exit;
     Path := AddBackslash(Path) + Part;
     Attr := PathAttributes(Path);
     if Attr = -1 then begin
@@ -81,7 +84,7 @@ end;
 
 function DedicatedDir(Dir: String): String;
 begin
-  Result := RemoveBackslashUnlessRoot(Trim(Dir));
+  Result := RemoveBackslashUnlessRoot(Dir);
   if (Result <> '') and (CompareText(ExtractFileName(Result), 'BravoDeck') <> 0) then
     Result := AddBackslash(Result) + 'BravoDeck';
 end;
